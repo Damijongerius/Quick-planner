@@ -92,6 +92,7 @@ export interface Node {
   childLinks?: { id: string; childNode: Node }[];
   blockedBy?: { id: string; blockingNode: Node }[];
   parentLinks?: { id: string; parentNode: Node }[];
+  jiraIssueLink?: JiraIssueLink | null;
   createdAt: string | Date;
   updatedAt: string | Date;
 }
@@ -102,6 +103,29 @@ export interface AllowedRelation {
   childNodeTypeId: string;
   parentNodeType: NodeType;
   childNodeTypeType: NodeType;
+}
+
+export interface JiraIssueLink {
+  id: string;
+  jiraKey: string;
+  jiraId: string;
+  lastSyncedAt?: string | Date;
+}
+
+export interface JiraIntegration {
+  id: string;
+  projectId: string;
+  enabled: boolean;
+  jiraUrl: string;
+  email: string;
+  apiToken: string;
+  projectKey: string;
+  webhookSecret: string;
+  defaultType: string;
+  statusMapping?: Record<string, string> | null;
+  lastSyncAt?: string | Date | null;
+  createdAt?: string | Date;
+  updatedAt?: string | Date;
 }
 
 export interface AuditLogEvent {

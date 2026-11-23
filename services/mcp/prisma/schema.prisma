@@ -99,6 +99,7 @@ model Project {
   webhooks      Webhook[]
   notifications Notification[]
   undoEntries   UndoEntry[]
+  jiraIntegration JiraIntegration?
 
   @@index([userId])
 }
@@ -238,6 +239,7 @@ model Node {
   comments      Comment[]
   watchers      NodeWatcher[]
   notifications Notification[]
+  jiraIssueLink JiraIssueLink?
 
   @@index([projectId, userId, isArchived])
   @@index([assigneeId])
@@ -428,4 +430,40 @@ model UndoEntry {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([projectId, userId, createdAt])
+}
+
+// Extension: 2-way Jira integration
+model JiraIntegration {
+  id             String    @id @default(cuid())
+  projectId      String    @unique
+  enabled        Boolean   @default(false)
+  jiraUrl        String    // e.g. "https://myteam.atlassian.net"
+  email          String    // Jira account email
+  apiToken       String    // Jira API Token
+  projectKey     String    // e.g. "KAN"
+  webhookSecret  String    @default(cuid()) // Verifies inbound webhooks
+  defaultType    String    @default("Task") // Default issue type in Jira
+  statusMapping  Json?     // { "TODO": "To Do", "IN_PROGRESS": "In Progress", "DONE": "Done" }
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lastSyncAt     DateTime?
+
+  project        Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  issueLinks     JiraIssueLink[]
+
+  @@index([projectId])
+}
+
+model JiraIssueLink {
+  id             String    @id @default(cuid())
+  integrationId  String
+  nodeId         String    @unique
+  jiraKey        String    // e.g. "KAN-42"
+  jiraId         String    // Jira internal ID e.g. "10042"
+  lastSyncedAt   DateTime  @default(now())
+
+  integration    JiraIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  node           Node            @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  @@index([integrationId, jiraKey])
 }

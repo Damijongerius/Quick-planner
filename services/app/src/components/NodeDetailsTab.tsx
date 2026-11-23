@@ -115,6 +115,14 @@ export function NodeDetailsTab({
         <p className="mt-1 text-xs text-faint" suppressHydrationWarning>
           Created {new Date(node.createdAt).toLocaleDateString()} · Updated {new Date(node.updatedAt).toLocaleDateString()}
         </p>
+        {node.jiraIssueLink && (
+          <div className="mt-2 flex items-center justify-between rounded-md border border-border bg-hover/40 px-3 py-1.5 text-xs">
+            <span className="text-muted">Linked Jira Issue:</span>
+            <span className="font-semibold text-accent">
+              {node.jiraIssueLink.jiraKey}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="grid gap-3" style={{ gridTemplateColumns: isSprintEligible ? "1fr 1fr" : "1fr" }}>

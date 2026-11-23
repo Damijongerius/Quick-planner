@@ -9,6 +9,7 @@ import { completedAtFor } from "@/lib/status";
 import { POSITION_STEP } from "@/lib/order";
 import { snapshotNodes } from "./undoStore";
 import { emitWebhook } from "@/lib/webhooks/deliver";
+import { dispatchOutboundCreate, dispatchOutboundUpdate, dispatchOutboundStatus, dispatchOutboundDelete } from "@/lib/jira/syncOutbound";
 import { addWatchers, createNotifications, displayName, pushNotifications, watcherIds } from "./notify";
 import { statusMeta } from "@/lib/statusMeta";
 import {
@@ -92,6 +93,7 @@ export async function createNode(projectId: string, parentNodeId: string | null,
   revalidateNodeViews(projectId);
   publishChange(projectId, "nodes", userId, newNode.id);
   emitWebhook(projectId, "item.created", { actorId: userId, item: { id: newNode.id, title: newNode.title, status: newNode.status, type: newNode.type.name, parentId: parentNodeId } });
+  dispatchOutboundCreate(projectId, { id: newNode.id, title: newNode.title, description: newNode.description, type: newNode.type });
   return serializeData(newNode);
 }
 
@@ -207,6 +209,12 @@ export async function updateNode(projectId: string, id: string, updates: NodeUpd
       const c = changed as { title: string; status: string; fields: string[]; from?: string };
       emitWebhook(projectId, "item.updated", { actorId: userId, item: { id, title: c.title, status: c.status }, changed: c.fields });
       if (c.from) emitWebhook(projectId, "item.status_changed", { actorId: userId, item: { id, title: c.title, status: c.status }, from: c.from, to: c.status });
+      if (updates.title !== undefined || updates.description !== undefined) {
+        dispatchOutboundUpdate(projectId, id, { title: updates.title, description: updates.description });
+      }
+      if (c.from) {
+        dispatchOutboundStatus(projectId, id, c.status);
+      }
     }
   }
   return result;
@@ -236,6 +244,7 @@ export async function deleteNode(projectId: string, id: string): Promise<{ undoI
   revalidateNodeViews(projectId);
   publishChange(projectId, "nodes", userId, id);
   if (deletedTitle !== null) emitWebhook(projectId, "item.deleted", { actorId: userId, item: { id, title: deletedTitle } });
+  dispatchOutboundDelete(projectId, id);
   return { undoId };
 }
 

@@ -144,6 +144,14 @@ export function BacklogNodeRow({
             {node.title}
           </span>
         )}
+        {node.jiraIssueLink && (
+          <span
+            className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent"
+            title={`Jira: ${node.jiraIssueLink.jiraKey}`}
+          >
+            {node.jiraIssueLink.jiraKey}
+          </span>
+        )}
         {node.isArchived && <span className="badge-archived">Archived</span>}
         <PeerBadges nodeId={node.id} />
         {hasChildren && (

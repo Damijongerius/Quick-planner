@@ -18,7 +18,8 @@ export async function getNode(projectId: string, id: string) {
       parentLinks: { include: { parentNode: { include: { type: true } } } },
       childLinks: { include: { childNode: { include: { type: true } } } },
       blockedBy: { include: { blockingNode: { include: { type: true } } } },
-      blocking: { include: { blockedNode: { include: { type: true } } } }
+      blocking: { include: { blockedNode: { include: { type: true } } } },
+      jiraIssueLink: true,
     }
   });
   if (!node) return null;
@@ -37,7 +38,8 @@ export async function getNodeChildren(projectId: string, nodeId: string) {
             include: { 
               assignee: ASSIGNEE,
               type: { include: { fields: true } },
-              childLinks: { include: { childNode: { include: { type: true } } } }
+              childLinks: { include: { childNode: { include: { type: true } } } },
+              jiraIssueLink: true,
             }
           }
         }
@@ -71,10 +73,11 @@ export async function getRootNodes(projectId: string, showArchived: boolean = fa
       type: { include: { fields: true } },
       assignee: ASSIGNEE,
       _count: { select: { comments: true } },
-      childLinks: { include: { childNode: { include: { assignee: ASSIGNEE, _count: { select: { comments: true } }, type: { include: { fields: true } }, sprint: true } } } },
+      childLinks: { include: { childNode: { include: { assignee: ASSIGNEE, _count: { select: { comments: true } }, type: { include: { fields: true } }, sprint: true, jiraIssueLink: true } } } },
       blockedBy: { include: { blockingNode: { include: { type: true } } } },
       blocking: { include: { blockedNode: { include: { type: true } } } },
-      sprint: true
+      sprint: true,
+      jiraIssueLink: true
     }
   });
   return serializeData(nodes) as Node[];
@@ -92,7 +95,8 @@ export async function getAllNodes(projectId: string): Promise<Node[]> {
       _count: { select: { comments: true } },
       parentLinks: { include: { parentNode: { include: { type: true } } } },
       blockedBy: { include: { blockingNode: { include: { type: true } } } },
-      sprint: true
+      sprint: true,
+      jiraIssueLink: true
     }
   });
   return serializeData(nodes) as Node[];

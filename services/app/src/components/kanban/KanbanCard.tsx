@@ -49,8 +49,16 @@ export function KanbanCard({ task, onClick, isDragging }: Readonly<KanbanCardPro
 
       <p className={`text-sm font-medium leading-snug ${isDone ? "text-muted line-through decoration-faint" : "text-fg"}`}>{task.title}</p>
 
-      {(task.endDate || pill || openBlockers.length > 0 || task.assignee || (task._count?.comments ?? 0) > 0) && (
+      {(task.endDate || pill || openBlockers.length > 0 || task.assignee || (task._count?.comments ?? 0) > 0 || task.jiraIssueLink) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {task.jiraIssueLink && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent"
+              title={`Synced with Jira: ${task.jiraIssueLink.jiraKey}`}
+            >
+              {task.jiraIssueLink.jiraKey}
+            </span>
+          )}
           {task.endDate && (
             <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${isOverdue ? "bg-danger-soft text-danger" : "bg-hover text-muted"}`} suppressHydrationWarning>
               <CalendarDays size={11} /> {formatShortDate(task.endDate)}

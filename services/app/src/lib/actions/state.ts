@@ -5,6 +5,7 @@ import { publishChange } from "@/lib/realtime/hub";
 import { revalidatePath } from "next/cache";
 import { completedAtFor } from "@/lib/status";
 import { emitWebhook } from "@/lib/webhooks/deliver";
+import { dispatchOutboundStatus } from "@/lib/jira/syncOutbound";
 import { createNotifications, displayName, pushNotifications, watcherIds } from "./notify";
 import { statusMeta } from "@/lib/statusMeta";
 import { requireProjectAccess, logHistoryEvent, propagateStatusUpwards, assertNodeStatus } from "./helpers";
@@ -34,5 +35,8 @@ export async function updateNodeStatus(projectId: string, id: string, status: st
   revalidatePath(`/project/${projectId}/board`);
   revalidatePath(`/project/${projectId}/backlog`);
   publishChange(projectId, "nodes", userId, id);
-  if (moved) emitWebhook(projectId, "item.status_changed", { actorId: userId, item: { id, title: (moved as { title: string }).title, status }, from: (moved as { from: string }).from, to: status });
+  if (moved) {
+    emitWebhook(projectId, "item.status_changed", { actorId: userId, item: { id, title: (moved as { title: string }).title, status }, from: (moved as { from: string }).from, to: status });
+    dispatchOutboundStatus(projectId, id, status);
+  }
 }
