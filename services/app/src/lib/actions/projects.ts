@@ -85,7 +85,7 @@ export async function createProject(name: string, template: boolean | string = f
 
     await logHistoryEvent({ projectId: created.id, action: 'CREATE', entityType: 'PROJECT', entityName: cleanedName, userId }, tx);
     return created;
-  });
+  }, { timeout: 60_000, maxWait: 10_000 }); // templates run many queries; the default 5s expires on slow hardware like a Pi
   revalidatePath("/projects");
   return serializeData(project);
 }
