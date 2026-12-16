@@ -10,6 +10,12 @@ import {
   serializeObsidianNote,
   splitFrontmatter,
 } from "../obsidian/frontmatter";
+import {
+  extractAttachmentIds,
+  rewriteObsidianEmbedsToPlanner,
+  rewritePlannerLinksToObsidian,
+  safeAttachmentFilename,
+} from "../obsidian/attachments";
 import { buildObsidianNewUri, buildObsidianOpenUri, defaultNotePath } from "../obsidian/uri";
 import { exportToObsidianZip } from "../obsidian/vaultExport";
 import { parseObsidianUpload } from "../obsidian/vaultImport";
@@ -264,4 +270,126 @@ test("parseObsidianUpload skips hidden files, supports standalone .md files, and
   const corrupt = parseObsidianUpload([{ name: "broken.zip", bytes: strToU8("not a zip") }]);
   assert.equal(corrupt.items.length, 0);
   assert.ok(corrupt.warnings.some((w) => /Could not unzip/i.test(w)));
+});
+
+test("safeAttachmentFilename cleans paths, guards reserved names, preserves extensions, and deduplicates", () => {
+  assert.equal(safeAttachmentFilename("folder/My: Diagram?.PNG", "att-1"), "My Diagram.png");
+  assert.equal(safeAttachmentFilename("C:\\docs\\???*.pdf", "att-2"), "att-2.pdf");
+  assert.equal(safeAttachmentFilename("CON.pdf", "att-3"), "CON file.pdf");
+
+  const used = new Set<string>();
+  assert.equal(safeAttachmentFilename("diagram.png", "a1", used), "diagram.png");
+  assert.equal(safeAttachmentFilename("Diagram.png", "a2", used), "Diagram (2).png");
+  assert.equal(safeAttachmentFilename("diagram.png", "a3", used), "diagram (3).png");
+  assert.equal(safeAttachmentFilename("notes", "a4", used), "notes");
+  assert.equal(safeAttachmentFilename("notes", "a5", used), "notes (2)");
+});
+
+test("extractAttachmentIds and bidirectional Obsidian attachment link rewriters round-trip cleanly", () => {
+  const plannerMarkdown = [
+    "Overview diagram:",
+    "![Architecture](/api/projects/proj_1/attachments/att_img)",
+    "Full spec: [📄 Spec.pdf](/api/projects/proj_1/attachments/att_pdf?download=1)",
+    "Duplicate reference: ![Again](/api/projects/proj_1/attachments/att_img)",
+    "Unknown stays intact: ![Missing](/api/projects/proj_1/attachments/att_unknown)",
+    "External link: [Docs](https://example.com/guide.pdf)",
+  ].join("\n\n");
+
+  assert.deepEqual(extractAttachmentIds(plannerMarkdown), ["att_img", "att_pdf", "att_unknown"]);
+
+  const filenameById = new Map<string, string>([
+    ["att_img", "architecture.png"],
+    ["att_pdf", "Spec.pdf"],
+  ]);
+
+  const obsidianMd = rewritePlannerLinksToObsidian(plannerMarkdown, filenameById);
+  assert.match(obsidianMd, /!\[\[architecture\.png\]\]/);
+  assert.match(obsidianMd, /Full spec: !\[\[Spec\.pdf\]\]/);
+  assert.match(obsidianMd, /!\[Missing\]\(\/api\/projects\/proj_1\/attachments\/att_unknown\)/);
+  assert.match(obsidianMd, /\[Docs\]\(https:\/\/example\.com\/guide\.pdf\)/);
+
+  const idByFilename = new Map([
+    ["architecture.png", { id: "att_img", mimeType: "image/png" }],
+    ["Spec.pdf", { id: "att_pdf", mimeType: "application/pdf" }],
+  ]);
+
+  const editedObsidianMd = [
+    "Updated diagram: ![[Attachments/architecture.png|400]]",
+    "Read ![[Spec.pdf]] and ![[Attachments/Spec.pdf#page=2]]",
+    "Keep note embed ![[Related Note]] untouched.",
+  ].join("\n");
+
+  const pushedBack = rewriteObsidianEmbedsToPlanner(editedObsidianMd, "proj_1", idByFilename);
+  assert.equal(
+    pushedBack,
+    [
+      "Updated diagram: ![architecture.png](/api/projects/proj_1/attachments/att_img)",
+      "Read [📄 Spec.pdf](/api/projects/proj_1/attachments/att_pdf) and [📄 Spec.pdf](/api/projects/proj_1/attachments/att_pdf)",
+      "Keep note embed ![[Related Note]] untouched.",
+    ].join("\n")
+  );
+});
+
+test("exportToObsidianZip bundles Attachments/, rewrites inline links, and appends non-inline attachments", () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+  const extraImgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+
+  const exportData: OwnExport = {
+    format: "quick-planner",
+    version: 1,
+    project: { name: "Media Vault" },
+    items: [
+      {
+        ref: "node-1",
+        title: "Design Spec",
+        type: "Task",
+        status: "IN_PROGRESS",
+        description: [
+          "Inline image: ![Hero](/api/projects/p1/attachments/att-1)",
+          "Inline doc: [Spec](/api/projects/p1/attachments/att-2)",
+        ].join("\n\n"),
+      },
+      {
+        ref: "node-2",
+        title: "Plain Task",
+        type: "Task",
+        status: "TODO",
+      },
+    ],
+  };
+
+  const zipBytes = exportToObsidianZip(exportData, "https://qp.local", "p1", [
+    { id: "att-1", nodeId: "node-1", filename: "diagram.png", mimeType: "image/png", bytes: pngBytes },
+    { id: "att-2", nodeId: "node-1", filename: "spec.pdf", mimeType: "application/pdf", bytes: pdfBytes },
+    { id: "att-3", nodeId: "node-1", filename: "diagram.png", mimeType: "image/jpeg", bytes: extraImgBytes },
+    { id: "att-4", nodeId: "node-2", filename: "handbook.pdf", mimeType: "application/pdf", bytes: pdfBytes },
+  ]);
+
+  const unzipped = unzipSync(zipBytes);
+  const paths = Object.keys(unzipped).sort();
+
+  assert.deepEqual(paths, [
+    "media-vault/Attachments/diagram (2).png",
+    "media-vault/Attachments/diagram.png",
+    "media-vault/Attachments/handbook.pdf",
+    "media-vault/Attachments/spec.pdf",
+    "media-vault/Items/Design Spec.md",
+    "media-vault/Items/Plain Task.md",
+    "media-vault/_Project Index.md",
+  ]);
+
+  assert.deepEqual(unzipped["media-vault/Attachments/diagram.png"], pngBytes);
+  assert.deepEqual(unzipped["media-vault/Attachments/spec.pdf"], pdfBytes);
+  assert.deepEqual(unzipped["media-vault/Attachments/diagram (2).png"], extraImgBytes);
+
+  const designNote = strFromU8(unzipped["media-vault/Items/Design Spec.md"]);
+  assert.match(designNote, /Inline image: !\[\[diagram\.png\]\]/);
+  assert.match(designNote, /Inline doc: !\[\[spec\.pdf\]\]/);
+  assert.match(designNote, /## Attachments\n\n- !\[\[diagram \(2\)\.png\]\]\n$/);
+  assert.doesNotMatch(designNote, /- !\[\[diagram\.png\]\]/);
+  assert.doesNotMatch(designNote, /- !\[\[spec\.pdf\]\]/);
+
+  const plainNote = strFromU8(unzipped["media-vault/Items/Plain Task.md"]);
+  assert.match(plainNote, /## Attachments\n\n- !\[\[handbook\.pdf\]\]\n$/);
 });

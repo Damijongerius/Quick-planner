@@ -5,7 +5,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 
@@ -13,27 +13,25 @@ const CONFIG_FILE = ".qp-sync.json";
 const STATE_FILE = ".qp-sync-state.json";
 const WATCH_INTERVAL_MS = 15_000;
 const VALID_STATUSES = new Set(["TODO", "IN_PROGRESS", "REVIEW", "DONE"]);
-const ILLEGAL_FILENAME_RE = /[/\\:*?"<>|\x00-\x1f]/g;
+const SYNCABLE_ATTACHMENT_KINDS = new Set(["ATTACHMENT", "INLINE", "NODE_COVER"]);
+const ILLEGAL_FILENAME_RE = /[/\\:*?"<>|\x00-\x1f\x7f]/g;
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const EXTENSION_RE = /\.([a-zA-Z0-9]{1,10})$/;
 const SPECIAL_YAML_RE = /[:#[\]{},&*!|>'"%@`?\n\r\t]/;
 const YAML_BOOL_OR_NULL_RE = /^(true|false|yes|no|on|off|null|~)$/i;
 const YAML_NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
+const ATTACHMENT_URL_RE = /\/api\/projects\/[^/\s)"'>?#]+\/attachments\/([^/\s)"'>?#]+)/g;
+const PLANNER_LINK_RE =
+  /(!?)\[([^\]]*)\]\((?:https?:\/\/[^/\s)]+)?\/api\/projects\/[^/\s)?#]+\/attachments\/([^/\s)?#]+)(?:\?[^)\s]*)?(?:\s+"[^"]*")?\)/g;
+const OBSIDIAN_EMBED_RE = /!\[\[([^\]|#]+?)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+const ATTACHMENTS_PREFIX_RE = /^(?:\.\/)?attachments\//i;
 
-// ---------------------------------------------------------------------------
-// Argument parsing & helpers
-// ---------------------------------------------------------------------------
-
-const VALUE_FLAGS = {
-  "--url": "url",
-  "--project": "project",
-  "--token": "token",
-  "--dir": "dir",
-};
+const VALUE_FLAGS = { "--url": "url", "--project": "project", "--token": "token", "--dir": "dir" };
 
 function parseArgs(argv) {
   const hasCommand = Boolean(argv[0] && !argv[0].startsWith("-"));
   const command = hasCommand ? argv[0] : "help";
   const flags = { dir: ".", dryRun: false, watch: false };
-
   for (let i = hasCommand ? 1 : 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dry-run") flags.dryRun = true;
@@ -43,29 +41,88 @@ function parseArgs(argv) {
   return { command, flags };
 }
 
-function sha256(text) {
-  return createHash("sha256").update(text, "utf8").digest("hex");
+const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+const toPosix = (relPath) => relPath.split(path.sep).join("/");
+
+function safeDecode(value) {
+  try { return decodeURIComponent(value); } catch { return value; }
 }
 
 function slugify(input, fallback = "item") {
-  const slug = String(input || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
+  const slug = String(input || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
   return slug || fallback;
 }
 
 function safeNoteFilename(title, fallbackId) {
-  const cleaned = String(title || "")
-    .replace(ILLEGAL_FILENAME_RE, " ")
-    .replace(/\s+/g, " ")
-    .replace(/^[.\s]+|[.\s]+$/g, "")
-    .slice(0, 100)
-    .trim();
+  const cleaned = String(title || "").replace(ILLEGAL_FILENAME_RE, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100).trim();
   const fallback = String(fallbackId || "Untitled").replace(ILLEGAL_FILENAME_RE, "-").slice(0, 40) || "Untitled";
   return cleaned || fallback;
+}
+
+function safeAttachmentFilename(filename, id, usedNames) {
+  const baseName = String(filename || "").replace(/^.*[/\\]/, "").trim();
+  const extMatch = EXTENSION_RE.exec(baseName);
+  const ext = extMatch ? `.${extMatch[1].toLowerCase()}` : "";
+  const rawStem = extMatch ? baseName.slice(0, extMatch.index) : baseName;
+  const cleanedStem = rawStem.replace(ILLEGAL_FILENAME_RE, " ").replace(/\s+/g, " ").replace(/^[.\s]+|[.\s]+$/g, "");
+  const fallbackStem = String(id || "attachment").replace(ILLEGAL_FILENAME_RE, "-").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 40).trim() || "attachment";
+
+  let stem = cleanedStem || fallbackStem;
+  if (WINDOWS_RESERVED_RE.test(stem)) stem = `${stem} file`;
+  const maxStemLen = Math.max(1, 100 - ext.length);
+  stem = stem.slice(0, maxStemLen).trimEnd() || "attachment";
+
+  let candidate = `${stem}${ext}`;
+  if (!usedNames) return candidate;
+  let counter = 2;
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = ` (${counter})`;
+    candidate = `${stem.slice(0, Math.max(1, maxStemLen - suffix.length)).trimEnd()}${suffix}${ext}`;
+    counter++;
+  }
+  usedNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function extractAttachmentIds(markdown) {
+  if (!markdown) return [];
+  const seen = new Set();
+  const regex = new RegExp(ATTACHMENT_URL_RE.source, "g");
+  for (let match = regex.exec(markdown); match !== null; match = regex.exec(markdown)) {
+    const decoded = safeDecode(match[1]);
+    if (decoded) seen.add(decoded);
+  }
+  return [...seen];
+}
+
+function rewritePlannerLinksToObsidian(markdown, filenameById) {
+  if (!markdown || !filenameById || filenameById.size === 0) return markdown;
+  const regex = new RegExp(PLANNER_LINK_RE.source, "g");
+  return markdown.replace(regex, (fullMatch, _bang, _label, rawId) => {
+    const filename = filenameById.get(rawId) ?? filenameById.get(safeDecode(rawId));
+    return filename ? `![[${filename}]]` : fullMatch;
+  });
+}
+
+function rewriteObsidianEmbedsToPlanner(markdown, projectId, idByFilename) {
+  if (!markdown || !idByFilename || idByFilename.size === 0) return markdown;
+  const lookup = new Map();
+  for (const [key, entry] of idByFilename) {
+    const clean = key.replace(/\\/g, "/").replace(ATTACHMENTS_PREFIX_RE, "");
+    lookup.set(key.toLowerCase(), { filename: clean, entry });
+    lookup.set(clean.toLowerCase(), { filename: clean, entry });
+  }
+  const encodedProject = encodeURIComponent(projectId);
+  const regex = new RegExp(OBSIDIAN_EMBED_RE.source, "g");
+  return markdown.replace(regex, (fullMatch, rawTarget) => {
+    const trimmed = rawTarget.trim().replace(/\\/g, "/");
+    const stripped = trimmed.replace(ATTACHMENTS_PREFIX_RE, "");
+    const found = lookup.get(trimmed.toLowerCase()) ?? lookup.get(stripped.toLowerCase());
+    if (!found) return fullMatch;
+    const url = `/api/projects/${encodedProject}/attachments/${encodeURIComponent(found.entry.id)}`;
+    const isPdf = found.entry.mimeType ? found.entry.mimeType.toLowerCase() === "application/pdf" : /\.pdf$/i.test(found.filename);
+    return isPdf ? `[📄 ${found.filename}](${url})` : `![${found.filename}](${url})`;
+  });
 }
 
 function resolveInsideDir(rootDir, relPath) {
@@ -78,33 +135,25 @@ function resolveInsideDir(rootDir, relPath) {
   return full;
 }
 
-function toPosix(relPath) {
-  return relPath.split(path.sep).join("/");
+async function fileExists(fullPath) {
+  try {
+    await access(fullPath);
+    return true;
+  } catch (err) {
+    if (err && err.code === "ENOENT") return false;
+    throw err;
+  }
 }
 
-// ---------------------------------------------------------------------------
 // YAML frontmatter & Markdown helpers
-// ---------------------------------------------------------------------------
 
 function formatYamlScalar(value) {
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "0";
   const str = String(value);
-  const needsQuote =
-    str.length === 0 ||
-    str !== str.trim() ||
-    SPECIAL_YAML_RE.test(str) ||
-    YAML_BOOL_OR_NULL_RE.test(str) ||
-    YAML_NUMBER_RE.test(str) ||
-    str.startsWith("- ");
+  const needsQuote = str.length === 0 || str !== str.trim() || SPECIAL_YAML_RE.test(str) || YAML_BOOL_OR_NULL_RE.test(str) || YAML_NUMBER_RE.test(str) || str.startsWith("- ");
   if (!needsQuote) return str;
-  const escaped = str
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t");
-  return `"${escaped}"`;
+  return `"${str.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r").replace(/\t/g, "\\t")}"`;
 }
 
 function formatFrontmatterEntry(key, value) {
@@ -195,7 +244,7 @@ function parseIndentedYamlLine(out, activeKey, trimmed) {
   out[activeKey][subKey] = val;
 }
 
-function renderItemMarkdown(item, meta) {
+function renderItemMarkdown(item, meta, attachmentCtx) {
   const sprintName = meta.sprintsById.get(item.sprintId)?.name;
   const fm = {
     qp_id: item.id,
@@ -212,8 +261,18 @@ function renderItemMarkdown(item, meta) {
     fields: item.fields && Object.keys(item.fields).length > 0 ? item.fields : undefined,
   };
   const parts = [serializeFrontmatter(fm), "", `# ${item.title}`];
-  if (item.description && item.description.trim()) {
-    parts.push("", item.description.trim());
+
+  const rawDesc = item.description ? item.description.trim() : "";
+  const inlineIds = new Set(extractAttachmentIds(rawDesc));
+  const rewrittenDesc = attachmentCtx ? rewritePlannerLinksToObsidian(rawDesc, attachmentCtx.filenameById) : rawDesc;
+  if (rewrittenDesc) {
+    parts.push("", rewrittenDesc);
+  }
+
+  const nodeAttachments = attachmentCtx?.attachmentsByNodeId?.get(item.id) || [];
+  const extraAttachments = nodeAttachments.filter((att) => !inlineIds.has(att.id));
+  if (extraAttachments.length > 0) {
+    parts.push("", "## Attachments", "", ...extraAttachments.map((att) => `- ![[${att.filename}]]`));
   }
   return `${parts.join("\n")}\n`;
 }
@@ -243,9 +302,7 @@ function parseLocalNote(relPath, rawText) {
   return { frontmatter, title, description };
 }
 
-// ---------------------------------------------------------------------------
 // Config, State, and HTTP API client
-// ---------------------------------------------------------------------------
 
 async function readJsonFile(filePath, fallback) {
   try {
@@ -271,7 +328,12 @@ async function loadConfig(dir) {
 
 async function loadState(dir) {
   const statePath = resolveInsideDir(dir, STATE_FILE);
-  return readJsonFile(statePath, { lastSyncAt: null, items: {} });
+  const loaded = await readJsonFile(statePath, { lastSyncAt: null, items: {}, attachments: {} });
+  return {
+    lastSyncAt: loaded.lastSyncAt ?? null,
+    items: loaded.items || {},
+    attachments: loaded.attachments || {},
+  };
 }
 
 async function saveState(dir, state, dryRun) {
@@ -319,9 +381,108 @@ async function fetchAllItems(cfg, updatedSince = null) {
   return all;
 }
 
-// ---------------------------------------------------------------------------
+async function fetchProjectAttachments(cfg) {
+  const endpoint = `/api/v1/projects/${encodeURIComponent(cfg.projectId)}/attachments`;
+  const res = await fetch(`${cfg.url}${endpoint}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/json" },
+  });
+  if (res.status === 404) return [];
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`API GET ${endpoint} failed (${res.status}): ${text}`);
+  }
+  const data = await res.json();
+  const list = Array.isArray(data.attachments) ? data.attachments : [];
+  return list.filter((att) => !att.kind || SYNCABLE_ATTACHMENT_KINDS.has(att.kind));
+}
+
+async function downloadAttachmentBytes(cfg, attachmentId) {
+  const endpoint = `/api/v1/projects/${encodeURIComponent(cfg.projectId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  const res = await fetch(`${cfg.url}${endpoint}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const text = await res.text().catch(() => res.statusText);
+    throw new Error(`API GET ${endpoint} failed (${res.status}): ${text}`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+function buildAttachmentIndexFromState(state) {
+  const filenameById = new Map();
+  const idByFilename = new Map();
+  for (const [id, entry] of Object.entries(state.attachments || {})) {
+    if (!entry || !entry.filename) continue;
+    filenameById.set(id, entry.filename);
+    idByFilename.set(entry.filename, { id, mimeType: entry.mimeType });
+  }
+  return { filenameById, idByFilename, attachmentsByNodeId: new Map(), downloaded: 0 };
+}
+
+async function writeBinaryFile(rootDir, relPath, bytes, dryRun) {
+  if (dryRun) return;
+  const full = resolveInsideDir(rootDir, relPath);
+  await mkdir(path.dirname(full), { recursive: true });
+  await writeFile(full, bytes);
+}
+
+async function syncSingleAttachment(cfg, flags, state, att, filename) {
+  const relPath = `Attachments/${filename}`;
+  const fullPath = resolveInsideDir(flags.dir, relPath);
+  const alreadyTracked = Boolean(state.attachments[att.id]);
+  const existsOnDisk = await fileExists(fullPath);
+
+  if (alreadyTracked && existsOnDisk) return false;
+
+  console.log(`${flags.dryRun ? "[dry-run] " : ""}FETCH ${relPath} (${att.id})`);
+  if (flags.dryRun) return true;
+
+  const bytes = await downloadAttachmentBytes(cfg, att.id);
+  if (!bytes) {
+    console.warn(`WARN: attachment ${att.id} (${filename}) missing on server; skipped.`);
+    return false;
+  }
+  await writeBinaryFile(flags.dir, relPath, bytes, false);
+  state.attachments[att.id] = { filename, mimeType: att.mimeType || "" };
+  return true;
+}
+
+async function syncAttachments(cfg, flags, state) {
+  const remoteAttachments = await fetchProjectAttachments(cfg);
+  const index = buildAttachmentIndexFromState(state);
+  const usedNames = new Set([...index.filenameById.values()].map((name) => name.toLowerCase()));
+
+  for (const att of remoteAttachments) {
+    const existingName = state.attachments[att.id]?.filename;
+    const filename = existingName || safeAttachmentFilename(att.filename, att.id, usedNames);
+    const fetched = await syncSingleAttachment(cfg, flags, state, att, filename);
+    if (fetched) index.downloaded++;
+
+    index.filenameById.set(att.id, filename);
+    index.idByFilename.set(filename, { id: att.id, mimeType: att.mimeType });
+    if (att.nodeId) {
+      const list = index.attachmentsByNodeId.get(att.nodeId) || [];
+      list.push({ id: att.id, filename });
+      index.attachmentsByNodeId.set(att.nodeId, list);
+    }
+  }
+  return index;
+}
+
 // Local folder scanning & note path mapping
-// ---------------------------------------------------------------------------
+
+function shouldSkipScanEntry(entry, subDir) {
+  if (entry.name.startsWith(".")) return true;
+  return entry.isDirectory() && !subDir && entry.name === "Attachments";
+}
+
+function isSyncableMarkdown(name) {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".md") && lower !== "_project index.md";
+}
 
 async function scanMarkdownFiles(rootDir, subDir = "") {
   const current = subDir ? resolveInsideDir(rootDir, subDir) : path.resolve(rootDir);
@@ -335,13 +496,12 @@ async function scanMarkdownFiles(rootDir, subDir = "") {
 
   const found = [];
   for (const entry of entries) {
-    if (entry.name.startsWith(".")) continue;
+    if (shouldSkipScanEntry(entry, subDir)) continue;
     const rel = subDir ? path.join(subDir, entry.name) : entry.name;
     if (entry.isDirectory()) {
       found.push(...(await scanMarkdownFiles(rootDir, rel)));
-    } else if (entry.name.toLowerCase().endsWith(".md") && entry.name.toLowerCase() !== "_project index.md") {
-      const full = resolveInsideDir(rootDir, rel);
-      const raw = await readFile(full, "utf8");
+    } else if (isSyncableMarkdown(entry.name)) {
+      const raw = await readFile(resolveInsideDir(rootDir, rel), "utf8");
       found.push({ relPath: toPosix(rel), raw, hash: sha256(raw), parsed: parseLocalNote(rel, raw) });
     }
   }
@@ -365,11 +525,16 @@ async function writeNoteFile(rootDir, relPath, content, dryRun) {
   await writeFile(full, content, "utf8");
 }
 
-function buildPatchPayload(note, relPath, meta) {
+function buildPatchPayload(note, relPath, meta, cfg, attachmentCtx) {
   const fm = note.parsed.frontmatter;
+  const description = rewriteObsidianEmbedsToPlanner(
+    note.parsed.description,
+    cfg.projectId,
+    attachmentCtx?.idByFilename
+  );
   const payload = {
     title: note.parsed.title,
-    description: note.parsed.description,
+    description,
     obsidianPath: relPath.replace(/\.md$/i, ""),
   };
   if (typeof fm.status === "string" && VALID_STATUSES.has(fm.status.toUpperCase())) {
@@ -388,9 +553,7 @@ function buildPatchPayload(note, relPath, meta) {
   return payload;
 }
 
-// ---------------------------------------------------------------------------
 // Commands: init, pull, push, sync
-// ---------------------------------------------------------------------------
 
 async function cmdInit(flags) {
   if (!flags.url || !flags.project) {
@@ -418,12 +581,13 @@ async function cmdPull(flags) {
   const cfg = await loadConfig(flags.dir);
   const state = await loadState(flags.dir);
   const meta = await fetchProjectMeta(cfg);
+  const attachmentCtx = await syncAttachments(cfg, flags, state);
   const items = await fetchAllItems(cfg);
 
   let written = 0;
   for (const item of items) {
     const relPath = chooseRelativePath(item, state);
-    const content = renderItemMarkdown(item, meta);
+    const content = renderItemMarkdown(item, meta, attachmentCtx);
     const hash = sha256(content);
     const existing = state.items[item.id];
     if (existing && existing.hash === hash && existing.path === relPath) continue;
@@ -435,21 +599,23 @@ async function cmdPull(flags) {
   }
   state.lastSyncAt = new Date().toISOString();
   await saveState(flags.dir, state, flags.dryRun);
-  console.log(`Pull complete: ${written} note(s) updated, ${items.length} total remote item(s).`);
+  const attSummary = attachmentCtx.downloaded > 0 ? `, ${attachmentCtx.downloaded} attachment(s) downloaded` : "";
+  console.log(`Pull complete: ${written} note(s) updated, ${items.length} total remote item(s)${attSummary}.`);
 }
 
-async function pushNote(cfg, flags, meta, state, note) {
+async function pushNote(ctx, note) {
+  const { cfg, flags, meta, state, attachmentCtx } = ctx;
   const fm = note.parsed.frontmatter;
   const existingId = typeof fm.qp_id === "string" && fm.qp_id.trim() ? fm.qp_id.trim() : null;
 
   if (!existingId) {
     const typeName = (typeof fm.type === "string" && fm.type.trim()) || meta.types[0]?.name || "Task";
-    const body = { ...buildPatchPayload(note, note.relPath, meta), type: typeName };
+    const body = { ...buildPatchPayload(note, note.relPath, meta, cfg, attachmentCtx), type: typeName };
     console.log(`${flags.dryRun ? "[dry-run] " : ""}CREATE ${note.relPath} -> type=${typeName}`);
     if (flags.dryRun) return "created";
 
     const created = await apiRequest(cfg, "POST", `/api/v1/projects/${encodeURIComponent(cfg.projectId)}/items`, body);
-    const updatedMd = renderItemMarkdown(created, meta);
+    const updatedMd = renderItemMarkdown(created, meta, attachmentCtx);
     await writeNoteFile(flags.dir, note.relPath, updatedMd, false);
     state.items[created.id] = { path: note.relPath, hash: sha256(updatedMd), updatedAt: created.updatedAt };
     return "created";
@@ -461,7 +627,7 @@ async function pushNote(cfg, flags, meta, state, note) {
   console.log(`${flags.dryRun ? "[dry-run] " : ""}PUSH  ${note.relPath} (${existingId})`);
   if (flags.dryRun) return "updated";
 
-  const payload = buildPatchPayload(note, note.relPath, meta);
+  const payload = buildPatchPayload(note, note.relPath, meta, cfg, attachmentCtx);
   const patched = await apiRequest(cfg, "PATCH", `/api/v1/projects/${encodeURIComponent(cfg.projectId)}/items/${encodeURIComponent(existingId)}`, payload);
   state.items[existingId] = { path: note.relPath, hash: note.hash, updatedAt: patched.updatedAt };
   return "updated";
@@ -471,12 +637,14 @@ async function cmdPush(flags) {
   const cfg = await loadConfig(flags.dir);
   const state = await loadState(flags.dir);
   const meta = await fetchProjectMeta(cfg);
+  const attachmentCtx = buildAttachmentIndexFromState(state);
   const localNotes = await scanMarkdownFiles(flags.dir);
+  const ctx = { cfg, flags, meta, state, attachmentCtx };
 
   let created = 0;
   let updated = 0;
   for (const note of localNotes) {
-    const outcome = await pushNote(cfg, flags, meta, state, note);
+    const outcome = await pushNote(ctx, note);
     if (outcome === "created") created++;
     if (outcome === "updated") updated++;
   }
@@ -486,9 +654,9 @@ async function cmdPush(flags) {
 }
 
 async function reconcileRemoteItem(ctx, item) {
-  const { cfg, flags, meta, state, localById, counters } = ctx;
+  const { flags, meta, state, attachmentCtx, localById, counters } = ctx;
   const relPath = chooseRelativePath(item, state);
-  const remoteMd = renderItemMarkdown(item, meta);
+  const remoteMd = renderItemMarkdown(item, meta, attachmentCtx);
   const remoteHash = sha256(remoteMd);
   const tracked = state.items[item.id];
   const local = localById.get(item.id);
@@ -516,7 +684,7 @@ async function reconcileRemoteItem(ctx, item) {
     state.items[item.id] = { path: local.relPath, hash: remoteHash, updatedAt: item.updatedAt };
     counters.pulled++;
   } else if (localChanged) {
-    await pushNote(cfg, flags, meta, state, local);
+    await pushNote(ctx, local);
     counters.pushed++;
   }
 }
@@ -533,14 +701,14 @@ function partitionLocalNotes(localNotes) {
 }
 
 async function pushRemainingLocalChanges(ctx, handledIds, brandNewLocal) {
-  const { cfg, flags, meta, state, localById, counters } = ctx;
+  const { state, localById, counters } = ctx;
   for (const [id, local] of localById) {
     if (handledIds.has(id) || state.items[id]?.hash === local.hash) continue;
-    await pushNote(cfg, flags, meta, state, local);
+    await pushNote(ctx, local);
     counters.pushed++;
   }
   for (const note of brandNewLocal) {
-    if ((await pushNote(cfg, flags, meta, state, note)) === "created") counters.created++;
+    if ((await pushNote(ctx, note)) === "created") counters.created++;
   }
 }
 
@@ -548,6 +716,7 @@ async function runSyncOnce(flags, updatedSince = null) {
   const cfg = await loadConfig(flags.dir);
   const state = await loadState(flags.dir);
   const meta = await fetchProjectMeta(cfg);
+  const attachmentCtx = await syncAttachments(cfg, flags, state);
   const [remoteItems, localNotes] = await Promise.all([
     fetchAllItems(cfg, updatedSince),
     scanMarkdownFiles(flags.dir),
@@ -555,7 +724,7 @@ async function runSyncOnce(flags, updatedSince = null) {
 
   const { localById, brandNewLocal } = partitionLocalNotes(localNotes);
   const counters = { pulled: 0, pushed: 0, created: 0, conflicts: 0 };
-  const ctx = { cfg, flags, meta, state, localById, counters };
+  const ctx = { cfg, flags, meta, state, attachmentCtx, localById, counters };
   const handledIds = new Set();
 
   for (const item of remoteItems) {
@@ -566,8 +735,9 @@ async function runSyncOnce(flags, updatedSince = null) {
   await pushRemainingLocalChanges(ctx, handledIds, brandNewLocal);
   state.lastSyncAt = new Date().toISOString();
   await saveState(flags.dir, state, flags.dryRun);
+  const attSummary = attachmentCtx.downloaded > 0 ? `, ${attachmentCtx.downloaded} attachment(s) downloaded` : "";
   console.log(
-    `Sync complete: ${counters.pulled} pulled, ${counters.pushed} pushed, ${counters.created} created, ${counters.conflicts} conflict(s).`
+    `Sync complete: ${counters.pulled} pulled, ${counters.pushed} pushed, ${counters.created} created, ${counters.conflicts} conflict(s)${attSummary}.`
   );
   return state.lastSyncAt;
 }

@@ -72,6 +72,20 @@ export function openApiDocument(baseUrl: string) {
         post: { summary: "Add a comment", parameters: [projectId, itemId], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["body"], properties: { body: { type: "string" } } } } } }, responses: { 201: ok({ type: "object" }, "Created") } },
       },
       "/projects/{projectId}/sprints": { get: { summary: "Sprints with progress", parameters: [projectId], responses: { 200: ok({ type: "object" }) } } },
+      "/projects/{projectId}/attachments": {
+        get: {
+          summary: "List project attachments",
+          parameters: [projectId, { name: "nodeId", in: "query", schema: id }, { name: "kind", in: "query", schema: { type: "string" } }],
+          responses: { 200: ok({ type: "object" }), 404: errorResponse },
+        },
+      },
+      "/projects/{projectId}/attachments/{attachmentId}": {
+        get: {
+          summary: "Download an attachment binary",
+          parameters: [projectId, { name: "attachmentId", in: "path", required: true, schema: id }],
+          responses: { 200: { description: "Binary file stream" }, 404: errorResponse },
+        },
+      },
     },
     "x-mcp": {
       description: "Connect external AI assistants (Claude Desktop, Cursor, Antigravity, etc.) via Streamable HTTP MCP at POST /api/mcp using the same Bearer qp_… personal API token.",

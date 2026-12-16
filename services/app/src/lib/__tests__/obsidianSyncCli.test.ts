@@ -29,6 +29,16 @@ interface MockItem {
   url: string;
 }
 
+interface MockAttachment {
+  id: string;
+  nodeId: string | null;
+  filename: string;
+  mimeType: string;
+  kind: string;
+  bytes: Uint8Array;
+  createdAt: string;
+}
+
 interface MockServerHandle {
   baseUrl: string;
   items: Map<string, MockItem>;
@@ -57,8 +67,50 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown) {
   res.end(JSON.stringify(payload));
 }
 
-async function startMockApi(initialItems: MockItem[]): Promise<MockServerHandle> {
+function tryHandleAttachmentRoute(
+  method: string,
+  pathname: string,
+  attachments: Map<string, MockAttachment> | null,
+  res: http.ServerResponse
+): boolean {
+  if (!attachments) return false;
+  if (method === "GET" && pathname === "/api/v1/projects/proj_1/attachments") {
+    const list = [...attachments.values()].map((att) => ({
+      id: att.id,
+      nodeId: att.nodeId,
+      filename: att.filename,
+      mimeType: att.mimeType,
+      sizeBytes: att.bytes.byteLength,
+      kind: att.kind,
+      url: `/api/projects/proj_1/attachments/${att.id}`,
+      createdAt: att.createdAt,
+    }));
+    sendJson(res, 200, { attachments: list });
+    return true;
+  }
+  const attMatch = /^\/api\/v1\/projects\/proj_1\/attachments\/([^/]+)$/.exec(pathname);
+  if (method === "GET" && attMatch) {
+    const found = attachments.get(attMatch[1]);
+    if (!found) {
+      sendJson(res, 404, { error: { code: "not_found", message: "Attachment not found" } });
+      return true;
+    }
+    res.writeHead(200, {
+      "Content-Type": found.mimeType,
+      "Content-Length": String(found.bytes.byteLength),
+    });
+    res.end(Buffer.from(found.bytes));
+    return true;
+  }
+  return false;
+}
+
+async function startMockApi(
+  initialItems: MockItem[],
+  initialAttachments?: MockAttachment[]
+): Promise<MockServerHandle> {
   const items = new Map(initialItems.map((i) => [i.id, { ...i }]));
+  const attachments = initialAttachments ? new Map(initialAttachments.map((a) => [a.id, { ...a }])) : null;
   const requests: Array<{ method: string; url: string }> = [];
   let seq = 100;
 
@@ -72,6 +124,9 @@ async function startMockApi(initialItems: MockItem[]): Promise<MockServerHandle>
     }
 
     const parsed = new URL(url, "http://127.0.0.1");
+    if (tryHandleAttachmentRoute(method, parsed.pathname, attachments, res)) {
+      return;
+    }
     if (method === "GET" && parsed.pathname === "/api/v1/projects/proj_1") {
       return sendJson(res, 200, {
         id: "proj_1",
@@ -255,6 +310,120 @@ test("obsidian-sync CLI: two-way sync pulls remote changes, pushes local changes
     const afterC = await fs.readFile(pathC, "utf8");
     assert.match(afterC, /Local conflict edit/);
     assert.equal(api.items.get("item_c")?.description, "Server conflict edit");
+  } finally {
+    await api.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("obsidian-sync CLI: downloads attachments into Attachments/, rewrites links on pull/sync, and restores planner URLs on push", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qp-sync-attachments-"));
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
+  const extraPdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a]);
+
+  const api = await startMockApi(
+    [
+      makeSeedItem(
+        "item_1",
+        "Architecture Review",
+        [
+          "Diagram below:",
+          "![Architecture](/api/projects/proj_1/attachments/att_img)",
+          "Spec link: [📄 Spec](/api/projects/proj_1/attachments/att_pdf)",
+        ].join("\n\n"),
+        "2026-06-01T10:00:00.000Z"
+      ),
+    ],
+    [
+      {
+        id: "att_img",
+        nodeId: "item_1",
+        filename: "diagram.png",
+        mimeType: "image/png",
+        kind: "INLINE",
+        bytes: pngBytes,
+        createdAt: "2026-06-01T09:00:00.000Z",
+      },
+      {
+        id: "att_pdf",
+        nodeId: "item_1",
+        filename: "spec.pdf",
+        mimeType: "application/pdf",
+        kind: "INLINE",
+        bytes: pdfBytes,
+        createdAt: "2026-06-01T09:05:00.000Z",
+      },
+      {
+        id: "att_extra",
+        nodeId: "item_1",
+        filename: "report.pdf",
+        mimeType: "application/pdf",
+        kind: "ATTACHMENT",
+        bytes: extraPdfBytes,
+        createdAt: "2026-06-01T09:10:00.000Z",
+      },
+    ]
+  );
+
+  try {
+    await runCli(["init", "--url", api.baseUrl, "--project", "proj_1", "--dir", dir]);
+
+    const pullRes = await runCli(["pull", "--dir", dir]);
+    assert.match(pullRes.stdout, /3 attachment\(s\) downloaded/);
+
+    const downloadedPng = await fs.readFile(path.join(dir, "Attachments", "diagram.png"));
+    const downloadedPdf = await fs.readFile(path.join(dir, "Attachments", "spec.pdf"));
+    const downloadedExtra = await fs.readFile(path.join(dir, "Attachments", "report.pdf"));
+    assert.deepEqual(new Uint8Array(downloadedPng), pngBytes);
+    assert.deepEqual(new Uint8Array(downloadedPdf), pdfBytes);
+    assert.deepEqual(new Uint8Array(downloadedExtra), extraPdfBytes);
+
+    const state = JSON.parse(await fs.readFile(path.join(dir, ".qp-sync-state.json"), "utf8")) as {
+      attachments: Record<string, { filename: string; mimeType: string }>;
+    };
+    assert.deepEqual(state.attachments.att_img, { filename: "diagram.png", mimeType: "image/png" });
+    assert.deepEqual(state.attachments.att_pdf, { filename: "spec.pdf", mimeType: "application/pdf" });
+    assert.deepEqual(state.attachments.att_extra, { filename: "report.pdf", mimeType: "application/pdf" });
+
+    const notePath = path.join(dir, "Items", "Architecture Review.md");
+    const pulledNote = await fs.readFile(notePath, "utf8");
+    assert.match(pulledNote, /!\[\[diagram\.png\]\]/);
+    assert.match(pulledNote, /Spec link: !\[\[spec\.pdf\]\]/);
+    assert.match(pulledNote, /## Attachments\n\n- !\[\[report\.pdf\]\]\n$/);
+    assert.doesNotMatch(pulledNote, /- !\[\[diagram\.png\]\]/);
+
+    // Remove one local attachment and edit the note using both bare and Attachments/ embed forms
+    await fs.unlink(path.join(dir, "Attachments", "diagram.png"));
+    const edited = pulledNote
+      .replace("Diagram below:", "Updated diagram below:")
+      .replace("![[diagram.png]]", "![[Attachments/diagram.png]]");
+    await fs.writeFile(notePath, edited, "utf8");
+
+    const syncRes = await runCli(["sync", "--dir", dir]);
+    assert.match(syncRes.stdout, /1 pushed/);
+    assert.match(syncRes.stdout, /1 attachment\(s\) downloaded/);
+
+    // Missing attachment was restored locally
+    const restoredPng = await fs.readFile(path.join(dir, "Attachments", "diagram.png"));
+    assert.deepEqual(new Uint8Array(restoredPng), pngBytes);
+
+    // Server received rewritten Quick Planner URLs for images and PDFs
+    const pushedDesc = api.items.get("item_1")?.description ?? "";
+    assert.match(pushedDesc, /Updated diagram below:/);
+    assert.match(pushedDesc, /!\[diagram\.png\]\(\/api\/projects\/proj_1\/attachments\/att_img\)/);
+    assert.match(pushedDesc, /\[📄 spec\.pdf\]\(\/api\/projects\/proj_1\/attachments\/att_pdf\)/);
+    assert.match(pushedDesc, /\[📄 report\.pdf\]\(\/api\/projects\/proj_1\/attachments\/att_extra\)/);
+
+    // Also verify standalone `push` rewrites embeds using tracked state.attachments
+    const editedAgain = edited.replace("Updated diagram below:", "Pushed directly:");
+    await fs.writeFile(notePath, editedAgain, "utf8");
+    const pushRes = await runCli(["push", "--dir", dir]);
+    assert.match(pushRes.stdout, /0 created, 1 updated/);
+    const pushedDirectDesc = api.items.get("item_1")?.description ?? "";
+    assert.match(pushedDirectDesc, /Pushed directly:/);
+    assert.match(pushedDirectDesc, /!\[diagram\.png\]\(\/api\/projects\/proj_1\/attachments\/att_img\)/);
+    assert.match(pushedDirectDesc, /\[📄 spec\.pdf\]\(\/api\/projects\/proj_1\/attachments\/att_pdf\)/);
   } finally {
     await api.close();
     await fs.rm(dir, { recursive: true, force: true });

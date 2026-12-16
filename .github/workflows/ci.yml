@@ -35,3 +35,12 @@ jobs:
         continue-on-error: true
 
       - run: npm test
+
+      - name: ForgeLint quality & security gate (when available)
+        working-directory: .
+        run: |
+          if command -v forgelint >/dev/null 2>&1; then
+            forgelint scan . --fail-on HIGH
+          else
+            echo "forgelint CLI not installed on this runner; local baseline is tracked in .forgelint/baseline.json"
+          fi

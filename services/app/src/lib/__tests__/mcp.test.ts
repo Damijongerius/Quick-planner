@@ -17,6 +17,8 @@ import {
   type TokenRecord,
 } from "../mcp/auth";
 import { createMcpServer, MCP_SERVER_NAME } from "../mcp/server";
+import { buildMatchSnippet, extractMatchDetails } from "../mcp/toolsSearch";
+import { buildBulkPatch } from "../mcp/toolsBulk";
 import { GET as mcpGet, DELETE as mcpDelete, POST as mcpPost } from "../../app/api/mcp/route";
 import { buildMcpConfigs } from "../../components/integrations/McpSetupCard";
 
@@ -259,7 +261,7 @@ async function callRealMcpServer(
   }
 }
 
-test("real createMcpServer registers all 21 tools and resource templates over Streamable HTTP", async () => {
+test("real createMcpServer registers all 30 tools, 4 prompts, and resource templates over Streamable HTTP", async () => {
   const ctx: McpAuthContext = { userId: "u1", tokenId: "t1", readOnly: true };
 
   const init = await callRealMcpServer(ctx, {
@@ -283,13 +285,20 @@ test("real createMcpServer registers all 21 tools and resource templates over St
   assert.deepEqual(names, [
     "add_comment",
     "add_dependency",
+    "add_field_definition",
+    "allow_relation",
     "archive_item",
+    "bulk_update_items",
     "create_item",
     "create_milestone",
+    "create_node_type",
     "create_project",
     "create_sprint",
+    "delete_field_definition",
     "delete_item",
+    "delete_node_type",
     "delete_sprint",
+    "disallow_relation",
     "get_item",
     "get_project",
     "list_comments",
@@ -298,8 +307,10 @@ test("real createMcpServer registers all 21 tools and resource templates over St
     "list_projects",
     "list_sprints",
     "remove_dependency",
+    "search_items",
     "set_parent",
     "update_item",
+    "update_node_type",
     "update_project",
     "update_sprint",
   ]);
@@ -319,16 +330,78 @@ test("real createMcpServer registers all 21 tools and resource templates over St
   assert.ok(templates.some((t) => t.uriTemplate === "quickplanner://projects/{projectId}/schema"));
 });
 
+test("real createMcpServer lists all 4 workflow prompts and returns valid messages on prompts/get", async () => {
+  const ctx: McpAuthContext = { userId: "u1", tokenId: "t1", readOnly: true };
+
+  const listRes = await callRealMcpServer(ctx, {
+    jsonrpc: "2.0",
+    id: "prompts-list",
+    method: "prompts/list",
+    params: {},
+  });
+  assert.equal(listRes.status, 200);
+  const prompts = (listRes.body.result as { prompts: Array<{ name: string }> }).prompts;
+  assert.deepEqual(
+    prompts.map((p) => p.name).sort(),
+    ["plan_sprint", "scaffold_project", "sprint_standup", "triage_backlog"]
+  );
+
+  const promptCalls: Array<{ name: string; arguments: Record<string, string>; expectedSnippet: string }> = [
+    {
+      name: "sprint_standup",
+      arguments: { projectId: "proj_alpha" },
+      expectedSnippet: "quickplanner://projects/proj_alpha/schema",
+    },
+    {
+      name: "plan_sprint",
+      arguments: { projectId: "proj_alpha", sprintName: "Sprint 12", capacity: "34 points" },
+      expectedSnippet: "bulk_update_items",
+    },
+    {
+      name: "triage_backlog",
+      arguments: { projectId: "proj_alpha" },
+      expectedSnippet: "Unestimated",
+    },
+    {
+      name: "scaffold_project",
+      arguments: { goal: "Launch mobile app v2", projectName: "Mobile V2" },
+      expectedSnippet: "create_node_type",
+    },
+  ];
+
+  for (const call of promptCalls) {
+    const res = await callRealMcpServer(ctx, {
+      jsonrpc: "2.0",
+      id: `prompt-${call.name}`,
+      method: "prompts/get",
+      params: { name: call.name, arguments: call.arguments },
+    });
+    assert.equal(res.status, 200, `${call.name} should return HTTP 200`);
+    const result = res.body.result as {
+      description?: string;
+      messages: Array<{ role: string; content: { type: string; text: string } }>;
+    };
+    assert.ok(result.messages.length >= 1, `${call.name} should return at least one message`);
+    assert.equal(result.messages[0].role, "user");
+    assert.equal(result.messages[0].content.type, "text");
+    assert.ok(
+      result.messages[0].content.text.includes(call.expectedSnippet),
+      `${call.name} message should include "${call.expectedSnippet}"`
+    );
+  }
+});
+
 test("real createMcpServer blocks every mutating tool for read-only tokens and rejects invalid input", async () => {
   const roCtx: McpAuthContext = { userId: "u1", tokenId: "t1", readOnly: true };
 
   const mutatingCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [
     { name: "create_project", arguments: { name: "Demo" } },
     { name: "update_project", arguments: { projectId: "p1", name: "Renamed" } },
-    { name: "create_item", arguments: { projectId: "p1", title: "Task A", type: "Task" } },
+    { name: "create_item", arguments: { projectId: "p1", title: "Task A", typeName: "Task" } },
     { name: "update_item", arguments: { projectId: "p1", itemId: "n1", title: "Task B" } },
     { name: "archive_item", arguments: { projectId: "p1", itemId: "n1", archived: true } },
     { name: "delete_item", arguments: { projectId: "p1", itemId: "n1" } },
+    { name: "bulk_update_items", arguments: { projectId: "p1", itemIds: ["n1", "n2"], status: "DONE" } },
     { name: "create_sprint", arguments: { projectId: "p1", name: "Sprint 1" } },
     { name: "update_sprint", arguments: { projectId: "p1", sprintId: "s1", name: "Sprint 2" } },
     { name: "delete_sprint", arguments: { projectId: "p1", sprintId: "s1" } },
@@ -337,6 +410,16 @@ test("real createMcpServer blocks every mutating tool for read-only tokens and r
     { name: "add_dependency", arguments: { projectId: "p1", blockedItemId: "n1", blockingItemId: "n2" } },
     { name: "remove_dependency", arguments: { projectId: "p1", dependencyId: "d1" } },
     { name: "add_comment", arguments: { projectId: "p1", itemId: "n1", body: "Hello" } },
+    { name: "create_node_type", arguments: { projectId: "p1", name: "Bug", color: "#ef4444" } },
+    { name: "update_node_type", arguments: { projectId: "p1", nodeTypeId: "nt1", name: "Defect" } },
+    { name: "delete_node_type", arguments: { projectId: "p1", nodeTypeId: "nt1" } },
+    {
+      name: "add_field_definition",
+      arguments: { projectId: "p1", nodeTypeId: "nt1", name: "Severity", type: "SELECT", options: ["High", "Low"] },
+    },
+    { name: "delete_field_definition", arguments: { projectId: "p1", fieldId: "f1" } },
+    { name: "allow_relation", arguments: { projectId: "p1", parentNodeTypeId: "nt1", childNodeTypeId: "nt2" } },
+    { name: "disallow_relation", arguments: { projectId: "p1", parentNodeTypeId: "nt1", childNodeTypeId: "nt2" } },
   ];
 
   for (const call of mutatingCalls) {
@@ -362,6 +445,66 @@ test("real createMcpServer blocks every mutating tool for read-only tokens and r
   const hasValidationError =
     Boolean(invalidRes.body.error) || Boolean((invalidRes.body.result as { isError?: boolean } | undefined)?.isError);
   assert.equal(hasValidationError, true);
+
+  const invalidBulkRes = await callRealMcpServer(roCtx, {
+    jsonrpc: "2.0",
+    id: "bad-bulk-args",
+    method: "tools/call",
+    params: { name: "bulk_update_items", arguments: { projectId: "p1", itemIds: [], status: "DONE" } },
+  });
+  assert.equal(invalidBulkRes.status, 200);
+  const hasBulkValidationError =
+    Boolean(invalidBulkRes.body.error) ||
+    Boolean((invalidBulkRes.body.result as { isError?: boolean } | undefined)?.isError);
+  assert.equal(hasBulkValidationError, true);
+});
+
+test("search snippet and match extraction helpers identify matched fields and center snippets", () => {
+  const longText = `${"alpha ".repeat(20)}Payment gateway timeout under load${" omega".repeat(20)}`;
+  const snippet = buildMatchSnippet(longText, "gateway", 20);
+  assert.ok(snippet.startsWith("…"));
+  assert.ok(snippet.endsWith("…"));
+  assert.ok(snippet.toLowerCase().includes("gateway"));
+
+  const multi = extractMatchDetails(
+    {
+      title: "Fix gateway retry",
+      description: "Observed gateway timeouts in staging.",
+      comments: [{ body: "Confirmed gateway fix locally" }],
+    },
+    "GATEWAY"
+  );
+  assert.deepEqual(multi.matchedIn, ["title", "description", "comment"]);
+  assert.ok(multi.snippet.includes("staging"));
+
+  const commentOnly = extractMatchDetails(
+    {
+      title: "Unrelated title",
+      description: null,
+      comments: [{ body: "Root cause is Redis eviction policy" }],
+    },
+    "redis"
+  );
+  assert.deepEqual(commentOnly.matchedIn, ["comment"]);
+  assert.ok(commentOnly.snippet.includes("Redis"));
+});
+
+test("buildBulkPatch maps fields, resolves 'me', and rejects empty patches", () => {
+  const patch = buildBulkPatch(
+    { projectId: "p1", itemIds: ["n1"], status: "IN_PROGRESS", assigneeId: "me", sprintId: null, archived: false },
+    "user_42"
+  );
+  assert.deepEqual(patch, {
+    status: "IN_PROGRESS",
+    assigneeId: "user_42",
+    sprintId: null,
+    isArchived: false,
+  });
+
+  assert.throws(
+    () => buildBulkPatch({ projectId: "p1", itemIds: ["n1"] }, "user_42"),
+    UserError
+  );
 });
 
 test("/api/mcp route handlers reject unauthenticated POST, GET, and DELETE requests with 401", async () => {

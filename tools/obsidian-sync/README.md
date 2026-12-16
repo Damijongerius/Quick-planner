@@ -43,15 +43,24 @@ node tools/obsidian-sync/sync.mjs sync --dir "/path/to/MyVault/QuickPlanner" --w
 | Command | Description |
 | --- | --- |
 | `init --url <url> --project <id> [--token <token>] --dir <folder>` | Writes `.qp-sync.json` inside `<folder>`. |
-| `pull [--dir <folder>] [--dry-run]` | Downloads remote Quick Planner items as `.md` files with YAML frontmatter and updates `.qp-sync-state.json`. |
-| `push [--dir <folder>] [--dry-run]` | Scans local `.md` notes, creates new Quick Planner items for notes without `qp_id` (writing `qp_id` back to frontmatter), and patches modified notes. |
-| `sync [--dir <folder>] [--dry-run] [--watch]` | Runs safe two-way sync: pulls remote-only changes, pushes local-only changes, and flags conflicts without silent overwrite. |
+| `pull [--dir <folder>] [--dry-run]` | Downloads remote Quick Planner items as `.md` files with YAML frontmatter, syncs project attachments into `Attachments/`, and updates `.qp-sync-state.json`. |
+| `push [--dir <folder>] [--dry-run]` | Scans local `.md` notes, creates new Quick Planner items for notes without `qp_id` (writing `qp_id` back to frontmatter), rewrites known Obsidian attachment embeds back to Quick Planner URLs, and patches modified notes. |
+| `sync [--dir <folder>] [--dry-run] [--watch]` | Runs safe two-way sync: downloads new/missing attachments, pulls remote-only changes, pushes local-only changes, and flags conflicts without silent overwrite. |
 
 ## Flags
 
 - `--dir <folder>` — Target Obsidian folder (defaults to `.`).
-- `--dry-run` — Preview every `PULL`, `PUSH`, `CREATE`, and `CONFLICT` action without modifying local files or calling write endpoints.
+- `--dry-run` — Preview every `FETCH`, `PULL`, `PUSH`, `CREATE`, and `CONFLICT` action without modifying local files or calling write endpoints.
 - `--watch` — (`sync` only) Polls Quick Planner every 15 seconds using `?updatedSince=` and syncs local file changes continuously.
+
+## Offline Attachments (Images & PDFs)
+
+During `pull` and `sync`, the CLI fetches project attachments from `GET /api/v1/projects/<projectId>/attachments` (gracefully skipping if connected to an older Quick Planner server that returns `404`):
+
+- New or missing images and PDFs are downloaded into `<vaultFolder>/Attachments/<safeFilename>` and tracked in `.qp-sync-state.json` under `attachments`.
+- Inline Quick Planner links (`![alt](/api/projects/.../attachments/<id>)` and `[label](/api/projects/.../attachments/<id>)`) in pulled descriptions are automatically rewritten to native Obsidian embeds (`![[<filename>]]`) so images and PDFs render offline inside Obsidian.
+- Item-level attachments that are not already embedded inline in the description are appended under a `## Attachments` list (`- ![[<filename>]]`).
+- During `push` and `sync`, known `![[<filename>]]` and `![[Attachments/<filename>]]` embeds in edited local notes are rewritten back to Quick Planner Markdown links (`![<filename>](/api/projects/<projectId>/attachments/<id>)` for images, `[📄 <filename>](/api/projects/<projectId>/attachments/<id>)` for PDFs) so they continue rendering inline in Quick Planner.
 
 ## Conflict Handling
 

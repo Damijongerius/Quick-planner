@@ -3,6 +3,8 @@
 import React, { useState } from "react";
 import { Play, CheckCircle2, Trash2, CalendarDays, Pencil } from "lucide-react";
 import { Button } from "./ui/Button";
+import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { useToast } from "./ui/Toast";
 import { updateSprintStatus, deleteSprint, updateSprint } from "@/lib/actions";
 import { Sprint } from "@/lib/types";
 
@@ -28,14 +30,75 @@ function formatRange(sprint: Sprint): string {
   return `${start} – ${end}`;
 }
 
-export function SprintCard({ sprint, projectId, isReadOnly }: Readonly<SprintCardProps>) {
+function SprintEditForm({
+  sprint,
+  projectId,
+  onDone,
+}: Readonly<{
+  sprint: SprintWithCounts;
+  projectId: string;
+  onDone: () => void;
+}>) {
   const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState(false);
   const [name, setName] = useState(sprint.name);
   const [start, setStart] = useState(sprint.startDate ? new Date(sprint.startDate).toISOString().slice(0, 10) : "");
   const [end, setEnd] = useState(sprint.endDate ? new Date(sprint.endDate).toISOString().slice(0, 10) : "");
   const [capacity, setCapacity] = useState(sprint.capacity != null ? String(sprint.capacity) : "");
   const [editError, setEditError] = useState("");
+
+  const saveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setEditError("");
+    const result = await updateSprint(projectId, sprint.id, {
+      name,
+      startDate: start || null,
+      endDate: end || null,
+      capacity: capacity.trim() === "" ? null : Number(capacity),
+    });
+    setBusy(false);
+    if (result.error) {
+      setEditError(result.error);
+      return;
+    }
+    onDone();
+  };
+
+  return (
+    <form onSubmit={saveEdit} className="flex flex-col gap-3 border-b border-border bg-sidebar px-4 py-3 last:border-b-0">
+      <div className="grid gap-3 sm:grid-cols-4">
+        <div>
+          <label htmlFor={`sprint-name-${sprint.id}`} className="form-field-label">Name</label>
+          <input id={`sprint-name-${sprint.id}`} autoFocus className="input-planner mt-1" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} required />
+        </div>
+        <div>
+          <label htmlFor={`sprint-start-${sprint.id}`} className="form-field-label">Start date</label>
+          <input id={`sprint-start-${sprint.id}`} type="date" className="input-planner mt-1" value={start} onChange={(e) => setStart(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={`sprint-end-${sprint.id}`} className="form-field-label">End date</label>
+          <input id={`sprint-end-${sprint.id}`} type="date" className="input-planner mt-1" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
+        </div>
+        <div>
+          <label htmlFor={`sprint-capacity-${sprint.id}`} className="form-field-label">Capacity</label>
+          <input id={`sprint-capacity-${sprint.id}`} type="number" min={0} step="any" placeholder="points or items" className="input-planner mt-1" value={capacity} onChange={(e) => setCapacity(e.target.value)} />
+        </div>
+      </div>
+      {editError && <p className="text-sm text-danger" role="alert">{editError}</p>}
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" loading={busy}>Save</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onDone}>Cancel</Button>
+      </div>
+    </form>
+  );
+}
+
+export function SprintCard({ sprint, projectId, isReadOnly }: Readonly<SprintCardProps>) {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+
   const style = STATUS_STYLE[sprint.status] ?? STATUS_STYLE.PLANNED;
   const total = sprint._count?.nodes ?? 0;
   const done = sprint.doneCount ?? 0;
@@ -47,53 +110,19 @@ export function SprintCard({ sprint, projectId, isReadOnly }: Readonly<SprintCar
       await fn();
     } catch (error) {
       console.error(failure, error);
-      alert(failure);
+      toast({ kind: "error", message: failure });
     } finally {
       setBusy(false);
     }
   };
 
-  const saveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setEditError("");
-    const result = await updateSprint(projectId, sprint.id, { name, startDate: start || null, endDate: end || null, capacity: capacity.trim() === "" ? null : Number(capacity) });
-    setBusy(false);
-    if (result.error) {
-      setEditError(result.error);
-      return;
-    }
-    setEditing(false);
+  const confirmDelete = async () => {
+    await run(() => deleteSprint(projectId, sprint.id), "Could not delete the sprint.");
+    setIsDeleteConfirmOpen(false);
   };
 
   if (editing) {
-    return (
-      <form onSubmit={saveEdit} className="flex flex-col gap-3 border-b border-border bg-sidebar px-4 py-3 last:border-b-0">
-        <div className="grid gap-3 sm:grid-cols-4">
-          <div>
-            <label htmlFor={`sprint-name-${sprint.id}`} className="form-field-label">Name</label>
-            <input id={`sprint-name-${sprint.id}`} autoFocus className="input-planner mt-1" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} required />
-          </div>
-          <div>
-            <label htmlFor={`sprint-start-${sprint.id}`} className="form-field-label">Start date</label>
-            <input id={`sprint-start-${sprint.id}`} type="date" className="input-planner mt-1" value={start} onChange={(e) => setStart(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor={`sprint-end-${sprint.id}`} className="form-field-label">End date</label>
-            <input id={`sprint-end-${sprint.id}`} type="date" className="input-planner mt-1" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor={`sprint-capacity-${sprint.id}`} className="form-field-label">Capacity</label>
-            <input id={`sprint-capacity-${sprint.id}`} type="number" min={0} step="any" placeholder="points or items" className="input-planner mt-1" value={capacity} onChange={(e) => setCapacity(e.target.value)} />
-          </div>
-        </div>
-        {editError && <p className="text-sm text-danger" role="alert">{editError}</p>}
-        <div className="flex gap-2">
-          <Button type="submit" size="sm" loading={busy}>Save</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button>
-        </div>
-      </form>
-    );
+    return <SprintEditForm sprint={sprint} projectId={projectId} onDone={() => setEditing(false)} />;
   }
 
   return (
@@ -121,29 +150,39 @@ export function SprintCard({ sprint, projectId, isReadOnly }: Readonly<SprintCar
       {!isReadOnly && (
         <div className="flex w-[150px] items-center justify-end gap-1.5">
           {sprint.status === "PLANNED" && (
-            <Button size="sm" disabled={busy} onClick={() => run(() => updateSprintStatus(projectId, sprint.id, "ACTIVE"), "Could not start the sprint.")} icon={<Play size={12} fill="currentColor" />}>
+            <Button type="button" size="sm" disabled={busy} onClick={() => run(() => updateSprintStatus(projectId, sprint.id, "ACTIVE"), "Could not start the sprint.")} icon={<Play size={12} fill="currentColor" />}>
               Start
             </Button>
           )}
           {sprint.status === "ACTIVE" && (
-            <Button size="sm" variant="success" disabled={busy} onClick={() => run(() => updateSprintStatus(projectId, sprint.id, "COMPLETED"), "Could not complete the sprint.")} icon={<CheckCircle2 size={14} />}>
+            <Button type="button" size="sm" variant="success" disabled={busy} onClick={() => run(() => updateSprintStatus(projectId, sprint.id, "COMPLETED"), "Could not complete the sprint.")} icon={<CheckCircle2 size={14} />}>
               Complete
             </Button>
           )}
-          <Button size="sm" variant="ghost" disabled={busy} aria-label={`Edit ${sprint.name}`} onClick={() => setEditing(true)} icon={<Pencil size={14} />} />
+          <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={`Edit ${sprint.name}`} onClick={() => setEditing(true)} icon={<Pencil size={14} />} />
           <Button
+            type="button"
             size="sm"
             variant="ghost"
             disabled={busy}
             aria-label={`Delete ${sprint.name}`}
             className="hover:!text-danger"
-            onClick={() => {
-              if (confirm(`Delete “${sprint.name}”? Its items move back to the backlog.`)) run(() => deleteSprint(projectId, sprint.id), "Could not delete the sprint.");
-            }}
+            onClick={() => setIsDeleteConfirmOpen(true)}
             icon={<Trash2 size={14} />}
           />
         </div>
       )}
+
+      <ConfirmDialog
+        isOpen={isDeleteConfirmOpen}
+        title={`Delete “${sprint.name}”?`}
+        message="Its items move back to the backlog."
+        confirmLabel="Delete sprint"
+        variant="danger"
+        loading={busy}
+        onConfirm={confirmDelete}
+        onCancel={() => setIsDeleteConfirmOpen(false)}
+      />
     </div>
   );
 }

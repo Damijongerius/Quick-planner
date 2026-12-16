@@ -50,7 +50,12 @@ export function BacklogToolbar(props: Readonly<BacklogToolbarProps>) {
           className="input-planner !pl-8 !pr-8"
         />
         {search && (
-          <button onClick={() => onSearchChange("")} aria-label="Clear search" className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg">
+          <button
+            type="button"
+            onClick={() => onSearchChange("")}
+            aria-label="Clear search"
+            className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-faint hover:bg-hover hover:text-fg"
+          >
             <X size={14} />
           </button>
         )}
@@ -102,7 +107,7 @@ function ColumnsMenu({ options, selected, onToggle }: Readonly<{ options: Column
 
   return (
     <div ref={ref} className="relative">
-      <Button variant="secondary" onClick={() => setOpen(!open)} icon={<Columns3 size={14} />} aria-haspopup="menu" aria-expanded={open}>
+      <Button type="button" variant="secondary" onClick={() => setOpen((prev) => !prev)} icon={<Columns3 size={14} />} aria-haspopup="menu" aria-expanded={open}>
         Columns
       </Button>
       {open && (
@@ -118,7 +123,7 @@ function ColumnsMenu({ options, selected, onToggle }: Readonly<{ options: Column
 
 function ColumnRow({ option, checked, onToggle }: Readonly<{ option: ColumnOption; checked: boolean; onToggle: (id: string) => void }>) {
   return (
-    <button role="menuitemcheckbox" aria-checked={checked} onClick={() => onToggle(option.id)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-hover">
+    <button type="button" role="menuitemcheckbox" aria-checked={checked} onClick={() => onToggle(option.id)} className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm hover:bg-hover">
       <span className="flex h-4 w-4 items-center justify-center text-accent">{checked && <Check size={14} />}</span>
       <span className="flex-1 truncate">{option.label}</span>
       {option.group && <span className="truncate text-xs text-faint">{option.group}</span>}
@@ -134,13 +139,20 @@ function NewItemMenu({ types, onAdd }: Readonly<{ types: NodeType[]; onAdd: (typ
   const single = types.length === 1;
   return (
     <div ref={ref} className="relative">
-      <Button data-shortcut-create onClick={() => (single ? onAdd(types[0].id, types[0].name) : setOpen(!open))} icon={<Plus size={14} />} aria-haspopup={single ? undefined : "menu"}>
+      <Button
+        type="button"
+        data-shortcut-create
+        onClick={() => (single ? onAdd(types[0].id, types[0].name) : setOpen((prev) => !prev))}
+        icon={<Plus size={14} />}
+        aria-haspopup={single ? undefined : "menu"}
+      >
         {single ? `New ${types[0].name}` : "New item"}
       </Button>
       {open && (
         <div role="menu" className="absolute right-0 top-full z-50 mt-1 w-56 animate-pop-in rounded-lg border border-border bg-panel p-1 shadow-lg">
           {types.map((type) => (
             <button
+              type="button"
               key={type.id}
               role="menuitem"
               onClick={() => { onAdd(type.id, type.name); setOpen(false); }}
