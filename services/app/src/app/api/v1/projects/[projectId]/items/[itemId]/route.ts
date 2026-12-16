@@ -25,9 +25,9 @@ export const GET = route<P>(async ({ params }) => {
   return { ...toApiItem(node), childIds: children.map((c) => c.childNodeId), blockingIds: blocking.map((b) => b.blockedNodeId) };
 });
 
-const ALLOWED = ["title", "description", "fields", "status", "archived", "startDate", "endDate", "assigneeId", "sprintId", "parentId"];
+const ALLOWED = ["title", "description", "fields", "status", "archived", "startDate", "endDate", "assigneeId", "sprintId", "parentId", "coverAttachmentId", "coverColor", "obsidianPath"];
 
-/** Change any of: title, description, fields, status, archived, startDate, endDate, assigneeId, sprintId, parentId. */
+/** Change any of: title, description, fields, status, archived, startDate, endDate, assigneeId, sprintId, parentId, coverAttachmentId, coverColor, obsidianPath. */
 export const PATCH = route<P>(async ({ req, params }) => {
   await load(params.projectId, params.itemId);
   const body = await readJson(req);
@@ -35,7 +35,7 @@ export const PATCH = route<P>(async ({ req, params }) => {
   if (unknown.length > 0) throw new ApiError(400, "invalid_request", `Unknown field${unknown.length > 1 ? "s" : ""}: ${unknown.join(", ")}. You can change ${ALLOWED.join(", ")}.`);
 
   const updates: Record<string, unknown> = {};
-  for (const key of ["title", "description", "status", "startDate", "endDate", "assigneeId"] as const) if (body[key] !== undefined) updates[key] = body[key];
+  for (const key of ["title", "description", "status", "startDate", "endDate", "assigneeId", "coverAttachmentId", "coverColor", "obsidianPath"] as const) if (body[key] !== undefined) updates[key] = body[key];
   if (body.fields !== undefined) {
     if (typeof body.fields !== "object" || body.fields === null || Array.isArray(body.fields)) throw new ApiError(400, "invalid_request", "“fields” must be an object.");
     updates.content = body.fields;

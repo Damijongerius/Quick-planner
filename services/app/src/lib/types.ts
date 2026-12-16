@@ -3,6 +3,11 @@ export interface Project {
   name: string;
   userId: string;
   isArchived: boolean;
+  icon?: string | null;
+  iconAttachmentId?: string | null;
+  coverAttachmentId?: string | null;
+  accentColor?: string | null;
+  obsidianVault?: string | null;
   createdAt: string | Date;
   updatedAt: string | Date;
   _count?: { nodes: number; sprints: number; members?: number };
@@ -11,6 +16,19 @@ export interface Project {
   currentUserId?: string;
   /** Set on the projects list for projects shared with you. */
   ownerName?: string | null;
+}
+
+export interface Attachment {
+  id: string;
+  projectId: string;
+  nodeId?: string | null;
+  uploadedById: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: string;
+  createdAt: string | Date;
+  url?: string;
 }
 
 export interface Person {
@@ -85,9 +103,12 @@ export interface Node {
   assignee?: Person | null;
   position?: number;
   completedAt?: string | Date | null;
-  _count?: { comments: number };
+  _count?: { comments: number; attachments?: number };
   startDate?: string | Date | null;
   endDate?: string | Date | null;
+  coverAttachmentId?: string | null;
+  coverColor?: string | null;
+  obsidianPath?: string | null;
   isArchived?: boolean;
   childLinks?: { id: string; childNode: Node }[];
   blockedBy?: { id: string; blockingNode: Node }[];

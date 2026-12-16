@@ -130,6 +130,53 @@ export async function renameProject(id: string, name: string): Promise<ActionRes
   return result;
 }
 
+export interface ProjectSettingsUpdate {
+  icon?: string | null;
+  iconAttachmentId?: string | null;
+  coverAttachmentId?: string | null;
+  accentColor?: string | null;
+  obsidianVault?: string | null;
+}
+
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function sanitizeProjectSettings(input: ProjectSettingsUpdate): ProjectSettingsUpdate {
+  const out: ProjectSettingsUpdate = {};
+  if (input.icon !== undefined) out.icon = input.icon ? input.icon.trim().slice(0, 64) : null;
+  if (input.iconAttachmentId !== undefined) out.iconAttachmentId = input.iconAttachmentId || null;
+  if (input.coverAttachmentId !== undefined) out.coverAttachmentId = input.coverAttachmentId || null;
+  if (input.accentColor !== undefined) {
+    if (input.accentColor && !HEX_COLOR_RE.test(input.accentColor)) throw new Error("Accent color must be a valid hex color");
+    out.accentColor = input.accentColor || null;
+  }
+  if (input.obsidianVault !== undefined) {
+    out.obsidianVault = input.obsidianVault ? input.obsidianVault.trim().slice(0, 120) : null;
+  }
+  return out;
+}
+
+export async function updateProjectSettings(id: string, updates: ProjectSettingsUpdate): Promise<ActionResult> {
+  const userId = await requireProjectAccess(id, { mode: "owner" });
+  const result = await toResult(async () => {
+    const data = sanitizeProjectSettings(updates);
+    if (data.iconAttachmentId) {
+      const att = await prisma.attachment.findFirst({ where: { id: data.iconAttachmentId, projectId: id }, select: { id: true } });
+      if (!att) throw new Error("Icon attachment not found in this project");
+    }
+    if (data.coverAttachmentId) {
+      const att = await prisma.attachment.findFirst({ where: { id: data.coverAttachmentId, projectId: id }, select: { id: true } });
+      if (!att) throw new Error("Cover attachment not found in this project");
+    }
+    await prisma.project.update({ where: { id }, data });
+  });
+  if (!result.error) {
+    revalidatePath("/projects");
+    revalidatePath(`/project/${id}`, "layout");
+    publishChange(id, "project", userId);
+  }
+  return result;
+}
+
 export async function getProjectHistory(projectId: string, { limit = 100, cursor }: { limit?: number; cursor?: string } = {}) {
     if (!(await getProjectViewerId(projectId))) return [];
     const history = await prisma.historyEvent.findMany({

@@ -29,6 +29,9 @@ export function openApiDocument(baseUrl: string) {
             startDate: { type: "string", format: "date", nullable: true }, endDate: { type: "string", format: "date", nullable: true },
             completedAt: { type: "string", format: "date-time", nullable: true },
             fields: { type: "object", additionalProperties: true }, blockedBy: { type: "array", items: id },
+            coverAttachmentId: { type: "string", nullable: true },
+            coverColor: { type: "string", nullable: true },
+            obsidianPath: { type: "string", nullable: true },
             createdAt: { type: "string", format: "date-time" }, updatedAt: { type: "string", format: "date-time" }, url: { type: "string" },
           },
         },
@@ -69,6 +72,10 @@ export function openApiDocument(baseUrl: string) {
         post: { summary: "Add a comment", parameters: [projectId, itemId], requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["body"], properties: { body: { type: "string" } } } } } }, responses: { 201: ok({ type: "object" }, "Created") } },
       },
       "/projects/{projectId}/sprints": { get: { summary: "Sprints with progress", parameters: [projectId], responses: { 200: ok({ type: "object" }) } } },
+    },
+    "x-mcp": {
+      description: "Connect external AI assistants (Claude Desktop, Cursor, Antigravity, etc.) via Streamable HTTP MCP at POST /api/mcp using the same Bearer qp_… personal API token.",
+      endpoint: `${baseUrl}/api/mcp`,
     },
     "x-webhooks": {
       description: "Project owners register webhooks under Settings → Integrations. Each delivery is a POST with a JSON body and the headers X-QuickPlanner-Event, X-QuickPlanner-Delivery, X-QuickPlanner-Timestamp and X-QuickPlanner-Signature (sha256=HMAC_SHA256(secret, `${timestamp}.${body}`)).",

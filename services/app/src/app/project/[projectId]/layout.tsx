@@ -5,7 +5,6 @@ import { notFound, redirect } from "next/navigation";
 import { ProjectProvider } from "@/components/ProjectContext";
 import { Project } from "@/lib/types";
 import { auth } from "@/auth";
-import { GlobalAIChat } from "@/components/chat/GlobalAIChat";
 import { Providers } from "@/components/Providers";
 
 export const dynamic = 'force-dynamic';
@@ -35,7 +34,6 @@ export default async function ProjectLayout({
         <ProjectProvider project={project as Project} members={members}>
           <ProjectShell project={project} projectId={projectId}>
             {children}
-            <GlobalAIChat />
           </ProjectShell>
         </ProjectProvider>
       </MigrationGuard>

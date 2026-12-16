@@ -104,9 +104,141 @@ type NodeUpdates = {
   startDate?: string | Date | null;
   endDate?: string | Date | null;
   assigneeId?: string | null;
+  coverAttachmentId?: string | null;
+  coverColor?: string | null;
+  obsidianPath?: string | null;
 };
 
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+async function applyVisualAndObsidianUpdates(
+  tx: Db,
+  projectId: string,
+  updates: NodeUpdates,
+  data: Prisma.NodeUncheckedUpdateInput
+) {
+  if (updates.coverAttachmentId !== undefined) {
+    if (updates.coverAttachmentId) {
+      const att = await tx.attachment.findFirst({ where: { id: updates.coverAttachmentId, projectId }, select: { id: true } });
+      if (!att) throw new UserError("Cover attachment not found in this project");
+      data.coverAttachmentId = att.id;
+    } else {
+      data.coverAttachmentId = null;
+    }
+  }
+  if (updates.coverColor !== undefined) {
+    if (updates.coverColor && !HEX_COLOR_RE.test(updates.coverColor)) throw new UserError("Cover color must be a valid hex color");
+    data.coverColor = updates.coverColor || null;
+  }
+  if (updates.obsidianPath !== undefined) {
+    data.obsidianPath = updates.obsidianPath ? updates.obsidianPath.trim().slice(0, 300) : null;
+  }
+}
+
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+type OldNodeForUpdate = {
+  id: string;
+  title: string;
+  description: string | null;
+  status: string;
+  startDate: Date | null;
+  endDate: Date | null;
+  assigneeId: string | null;
+  nodeTypeId: string;
+  content: Prisma.JsonValue | null;
+  assignee: { name: string | null; email: string | null } | null;
+};
+
+async function buildNodePatch(tx: Db, projectId: string, oldNode: OldNodeForUpdate, updates: NodeUpdates) {
+  const data: Prisma.NodeUncheckedUpdateInput = {};
+  if (updates.title !== undefined && updates.title !== oldNode.title) data.title = cleanTitle(updates.title);
+  if (updates.description !== undefined && (updates.description || null) !== (oldNode.description || null)) data.description = updates.description;
+  if (updates.isArchived !== undefined) data.isArchived = Boolean(updates.isArchived);
+  if (updates.status !== undefined && updates.status !== oldNode.status) {
+    assertNodeStatus(updates.status);
+    data.status = updates.status;
+    const completedAt = completedAtFor(oldNode.status, updates.status);
+    if (completedAt !== undefined) data.completedAt = completedAt;
+  }
+
+  const startDate = parseDate(updates.startDate, "start date");
+  const endDate = parseDate(updates.endDate, "end date");
+  const startChanged = startDate !== undefined && startDate?.getTime() !== oldNode.startDate?.getTime();
+  const endChanged = endDate !== undefined && endDate?.getTime() !== oldNode.endDate?.getTime();
+  if (startChanged) data.startDate = startDate;
+  if (endChanged) data.endDate = endDate;
+  const effStart = startChanged ? startDate : oldNode.startDate;
+  const effEnd = endChanged ? endDate : oldNode.endDate;
+  if ((startChanged || endChanged) && effStart && effEnd && effEnd.getTime() < effStart.getTime()) {
+    throw new UserError("The end date can't be before the start date");
+  }
+
+  const newAssigneeName = await resolveAssigneePatch(tx, projectId, oldNode.assigneeId, updates.assigneeId, data);
+  await applyContentPatch(tx, oldNode, updates.content, data);
+  await applyVisualAndObsidianUpdates(tx, projectId, updates, data);
+
+  return { data, endChanged, endDate, newAssigneeName };
+}
+
+async function resolveAssigneePatch(
+  tx: Db,
+  projectId: string,
+  oldAssigneeId: string | null,
+  nextAssigneeId: string | null | undefined,
+  data: Prisma.NodeUncheckedUpdateInput
+): Promise<string | null | undefined> {
+  if (nextAssigneeId === undefined || (nextAssigneeId || null) === oldAssigneeId) return undefined;
+  data.assigneeId = nextAssigneeId || null;
+  if (!nextAssigneeId) return null;
+  if (!(await isProjectParticipant(tx, projectId, nextAssigneeId))) throw new UserError("That person isn't a member of this project");
+  const person = await tx.user.findUnique({ where: { id: nextAssigneeId }, select: { name: true, email: true } });
+  return person?.name || person?.email || "Someone";
+}
+
+async function applyContentPatch(
+  tx: Db,
+  oldNode: OldNodeForUpdate,
+  incomingContent: Record<string, unknown> | undefined,
+  data: Prisma.NodeUncheckedUpdateInput
+) {
+  if (!incomingContent) return;
+  const existing = (oldNode.content as Record<string, unknown> | null) ?? {};
+  const diff = Object.fromEntries(Object.entries(incomingContent).filter(([k, v]) => !sameJson(v, existing[k])));
+  if (Object.keys(diff).length === 0) return;
+  const validated = await validateNodeContent(tx, oldNode.nodeTypeId, diff, { partial: true });
+  data.content = { ...existing, ...validated } as Prisma.JsonObject;
+}
+
+async function recordNodeUpdateEffects(
+  tx: Db,
+  ctx: { projectId: string; id: string; userId: string; oldNode: OldNodeForUpdate; node: { title: string; status: string }; data: Prisma.NodeUncheckedUpdateInput; endChanged: boolean; endDate: Date | null | undefined; newAssigneeName: string | null | undefined; pushIds: string[] }
+) {
+  const { projectId, id, userId, oldNode, node, data, endChanged, endDate, newAssigneeName, pushIds } = ctx;
+  if (data.status && data.status !== oldNode.status) {
+    await propagateStatusUpwards(projectId, id, userId, tx);
+    await logHistoryEvent({ projectId, nodeId: id, action: "STATUS_CHANGE", entityType: "NODE", entityName: node.title, oldValue: oldNode.status, newValue: data.status as string, userId }, tx);
+    const watchers = await watcherIds(tx, id);
+    if (watchers.some((w) => w !== userId)) {
+      pushIds.push(...await createNotifications(tx, { projectId, nodeId: id, actorId: userId, type: "STATUS", recipients: watchers, title: `${await displayName(tx, userId)} moved “${node.title}” to ${statusMeta(data.status as string).label}` }));
+    }
+  }
+  if (endChanged && endDate) await propagateTimelineShift(projectId, id, userId, tx);
+  if (data.title) {
+    await logHistoryEvent({ projectId, nodeId: id, action: "UPDATE", entityType: "NODE", entityName: node.title, oldValue: oldNode.title, newValue: data.title as string, userId }, tx);
+  }
+  if (newAssigneeName !== undefined) {
+    await logHistoryEvent({
+      projectId, nodeId: id, action: "ASSIGN", entityType: "NODE", entityName: node.title,
+      oldValue: oldNode.assignee ? (oldNode.assignee.name || oldNode.assignee.email || "Someone") : "Unassigned",
+      newValue: newAssigneeName ?? "Unassigned", userId,
+    }, tx);
+    if (data.assigneeId) {
+      await addWatchers(tx, id, [data.assigneeId as string]);
+      pushIds.push(...await createNotifications(tx, { projectId, nodeId: id, actorId: userId, type: "ASSIGNED", recipients: [data.assigneeId as string], title: `${await displayName(tx, userId)} assigned you to “${node.title}”` }));
+    }
+  }
+}
 
 /**
  * Only values that actually changed are validated. Editing the title must never be blocked by some other field
@@ -121,82 +253,13 @@ export async function updateNode(projectId: string, id: string, updates: NodeUpd
     const oldNode = await tx.node.findFirst({ where: { id, projectId }, include: { assignee: { select: { name: true, email: true } } } });
     if (!oldNode) throw new UserError("This item no longer exists");
 
-    // Whitelist the fields a client may change; never spread untrusted input into the query.
-    const data: Prisma.NodeUncheckedUpdateInput = {};
-    if (updates.title !== undefined && updates.title !== oldNode.title) data.title = cleanTitle(updates.title);
-    if (updates.description !== undefined && (updates.description || null) !== (oldNode.description || null)) data.description = updates.description;
-    if (updates.isArchived !== undefined) data.isArchived = Boolean(updates.isArchived);
-    if (updates.status !== undefined && updates.status !== oldNode.status) {
-      assertNodeStatus(updates.status);
-      data.status = updates.status;
-      const completedAt = completedAtFor(oldNode.status, updates.status);
-      if (completedAt !== undefined) data.completedAt = completedAt;
-    }
-
-    const startDate = parseDate(updates.startDate, "start date");
-    const endDate = parseDate(updates.endDate, "end date");
-    const startChanged = startDate !== undefined && startDate?.getTime() !== oldNode.startDate?.getTime();
-    const endChanged = endDate !== undefined && endDate?.getTime() !== oldNode.endDate?.getTime();
-    if (startChanged) data.startDate = startDate;
-    if (endChanged) data.endDate = endDate;
-    if (startChanged || endChanged) {
-      const effectiveStart = startChanged ? startDate : oldNode.startDate;
-      const effectiveEnd = endChanged ? endDate : oldNode.endDate;
-      if (effectiveStart && effectiveEnd && effectiveEnd.getTime() < effectiveStart.getTime()) {
-        throw new UserError("The end date can't be before the start date");
-      }
-    }
-
-    let newAssigneeName: string | null | undefined;
-    if (updates.assigneeId !== undefined && (updates.assigneeId || null) !== oldNode.assigneeId) {
-      if (updates.assigneeId) {
-        if (!(await isProjectParticipant(tx, projectId, updates.assigneeId))) throw new UserError("That person isn't a member of this project");
-        const person = await tx.user.findUnique({ where: { id: updates.assigneeId }, select: { name: true, email: true } });
-        newAssigneeName = person?.name || person?.email || "Someone";
-      } else {
-        newAssigneeName = null;
-      }
-      data.assigneeId = updates.assigneeId || null;
-    }
-
-    if (updates.content) {
-      const existing = (oldNode.content as Record<string, unknown> | null) ?? {};
-      const changed = Object.fromEntries(Object.entries(updates.content).filter(([key, value]) => !sameJson(value, existing[key])));
-      if (Object.keys(changed).length > 0) {
-        const incoming = await validateNodeContent(tx, oldNode.nodeTypeId, changed, { partial: true });
-        data.content = { ...existing, ...incoming } as Prisma.JsonObject;
-      }
-    }
-
+    const { data, endChanged, endDate, newAssigneeName } = await buildNodePatch(tx, projectId, oldNode, updates);
     if (Object.keys(data).length === 0) return;
-    const node = await tx.node.update({ where: { id }, data });
-    changed = { title: node.title, status: node.status, fields: Object.keys(data).map((k) => (k === "assigneeId" ? "assignee" : k === "content" ? "fields" : k === "isArchived" ? "archived" : k)), ...(data.status && data.status !== oldNode.status ? { from: oldNode.status } : {}) };
 
-    if (data.status && data.status !== oldNode.status) {
-      await propagateStatusUpwards(projectId, id, userId, tx);
-      await logHistoryEvent({ projectId, nodeId: id, action: 'STATUS_CHANGE', entityType: 'NODE', entityName: node.title, oldValue: oldNode.status, newValue: data.status as string, userId }, tx);
-      const watchers = await watcherIds(tx, id);
-      if (watchers.some((w) => w !== userId)) {
-        pushIds.push(...await createNotifications(tx, { projectId, nodeId: id, actorId: userId, type: "STATUS", recipients: watchers, title: `${await displayName(tx, userId)} moved “${node.title}” to ${statusMeta(data.status as string).label}` }));
-      }
-    }
-    if (endChanged && endDate) {
-      await propagateTimelineShift(projectId, id, userId, tx);
-    }
-    if (data.title) {
-      await logHistoryEvent({ projectId, nodeId: id, action: 'UPDATE', entityType: 'NODE', entityName: node.title, oldValue: oldNode.title, newValue: data.title as string, userId }, tx);
-    }
-    if (newAssigneeName !== undefined) {
-      await logHistoryEvent({
-        projectId, nodeId: id, action: 'ASSIGN', entityType: 'NODE', entityName: node.title,
-        oldValue: oldNode.assignee ? (oldNode.assignee.name || oldNode.assignee.email || "Someone") : "Unassigned",
-        newValue: newAssigneeName ?? "Unassigned", userId,
-      }, tx);
-      if (data.assigneeId) {
-        await addWatchers(tx, id, [data.assigneeId as string]);
-        pushIds.push(...await createNotifications(tx, { projectId, nodeId: id, actorId: userId, type: "ASSIGNED", recipients: [data.assigneeId as string], title: `${await displayName(tx, userId)} assigned you to “${node.title}”` }));
-      }
-    }
+    const node = await tx.node.update({ where: { id }, data });
+    const fieldLabel = (k: string) => (k === "assigneeId" ? "assignee" : k === "content" ? "fields" : k === "isArchived" ? "archived" : k);
+    changed = { title: node.title, status: node.status, fields: Object.keys(data).map(fieldLabel), ...(data.status && data.status !== oldNode.status ? { from: oldNode.status } : {}) };
+    await recordNodeUpdateEffects(tx, { projectId, id, userId, oldNode, node, data, endChanged, endDate, newAssigneeName, pushIds });
   }));
 
   if (!result.error) {

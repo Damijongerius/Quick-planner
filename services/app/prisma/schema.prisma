@@ -69,6 +69,7 @@ model User {
   webhooksCreated    Webhook[]
   templates          ProjectTemplate[]
   undoEntries        UndoEntry[]
+  attachments        Attachment[]
 }
 
 model VerificationToken {
@@ -80,12 +81,17 @@ model VerificationToken {
 }
 
 model Project {
-  id            String   @id @default(cuid())
-  name          String
-  userId        String
-  isArchived    Boolean  @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  id                String   @id @default(cuid())
+  name              String
+  userId            String
+  isArchived        Boolean  @default(false)
+  icon              String?  // Lucide icon name or emoji
+  iconAttachmentId  String?  // Uploaded image used as project icon
+  coverAttachmentId String?  // Uploaded image used as project card background
+  accentColor       String?  // Optional hex accent/background tint
+  obsidianVault     String?  // Optional Obsidian vault name for deep links
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   nodes         Node[]
@@ -99,6 +105,7 @@ model Project {
   webhooks      Webhook[]
   notifications Notification[]
   undoEntries   UndoEntry[]
+  attachments   Attachment[]
 
   @@index([userId])
 }
@@ -216,11 +223,14 @@ model Node {
   sprintId      String?
   assigneeId    String?
   position      Float    @default(0) // manual order; lower comes first, ties fall back to createdAt
-  completedAt   DateTime? // when it last became DONE (drives burndown / velocity)
-  startDate     DateTime?
-  endDate       DateTime?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  completedAt       DateTime? // when it last became DONE (drives burndown / velocity)
+  startDate         DateTime?
+  endDate           DateTime?
+  coverAttachmentId String?  // Optional uploaded image shown as card cover/background
+  coverColor        String?  // Optional hex color for card accent/tint
+  obsidianPath      String?  // Optional note path inside the project's Obsidian vault
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   user          User     @relation("NodeCreator", fields: [userId], references: [id], onDelete: Cascade)
   assignee      User?    @relation("NodeAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
@@ -238,6 +248,7 @@ model Node {
   comments      Comment[]
   watchers      NodeWatcher[]
   notifications Notification[]
+  attachments   Attachment[]
 
   @@index([projectId, userId, isArchived])
   @@index([assigneeId])
@@ -428,4 +439,25 @@ model UndoEntry {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([projectId, userId, createdAt])
+}
+
+// Uploaded files (images, PDFs, project icons, card backgrounds) stored on disk and served via authenticated routes.
+model Attachment {
+  id           String   @id @default(cuid())
+  projectId    String
+  nodeId       String?
+  uploadedById String
+  filename     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String   @unique
+  kind         String   @default("ATTACHMENT") // ATTACHMENT, PROJECT_ICON, PROJECT_COVER, NODE_COVER, INLINE
+  createdAt    DateTime @default(now())
+
+  project      Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  node         Node?    @relation(fields: [nodeId], references: [id], onDelete: SetNull)
+  uploadedBy   User     @relation(fields: [uploadedById], references: [id], onDelete: Cascade)
+
+  @@index([projectId, nodeId])
+  @@index([projectId, kind])
 }

@@ -7,6 +7,8 @@ import { createWebhook, deleteWebhook, testWebhook, updateWebhook, type WebhookI
 import { WEBHOOK_EVENTS } from "@/lib/webhooks/events";
 import { useProject } from "./ProjectContext";
 import { PageHeader } from "./PageHeader";
+import { McpSetupCard } from "./integrations/McpSetupCard";
+import { ObsidianVaultSettings } from "./obsidian/ObsidianVaultSettings";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { Switch } from "./ui/Switch";
@@ -25,7 +27,7 @@ function Section({ title, hint, children }: Readonly<{ title: string; hint?: str
   );
 }
 
-export function WebhooksManager({ projectId, webhooks, baseUrl }: Readonly<{ projectId: string; webhooks: WebhookInfo[]; baseUrl: string }>) {
+export function WebhooksManager({ projectId, webhooks, baseUrl, obsidianVault = null }: Readonly<{ projectId: string; webhooks: WebhookInfo[]; baseUrl: string; obsidianVault?: string | null }>) {
   const { isOwner } = useProject();
   const router = useRouter();
   const [url, setUrl] = useState("");
@@ -36,6 +38,7 @@ export function WebhooksManager({ projectId, webhooks, baseUrl }: Readonly<{ pro
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ id: string; ok: boolean; text: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,21 +59,31 @@ export function WebhooksManager({ projectId, webhooks, baseUrl }: Readonly<{ pro
   };
 
   const remove = async (w: WebhookInfo) => {
-    if (!confirm(`Delete the webhook for ${w.url}?`)) return;
+    setConfirmDeleteId(null);
     await deleteWebhook(projectId, w.id);
     router.refresh();
   };
 
   const copySecret = async () => {
     if (!secret) return;
-    try { await navigator.clipboard.writeText(secret); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { window.prompt("Copy this secret:", secret); }
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setError("Could not access clipboard. Select and copy the secret manually.");
+    }
   };
 
   return (
     <div className="flex flex-col gap-6 pb-12">
-      <PageHeader title="Integrations" description="Connect Quick Planner to your other tools." />
+      <PageHeader title="Integrations" description="Connect Quick Planner to AI assistants (MCP), Obsidian, scripts, and webhooks." />
 
-      <Section title="API" hint="Read and change this project from scripts, spreadsheets or other apps. Create a personal token on your Account page.">
+      <McpSetupCard baseUrl={baseUrl} projectId={projectId} />
+
+      <ObsidianVaultSettings projectId={projectId} initialVault={obsidianVault} baseUrl={baseUrl} isOwner={isOwner} />
+
+      <Section title="REST API" hint="Read and change this project from scripts, spreadsheets or other apps. Create a personal token on your Account page.">
         <pre className="overflow-x-auto rounded-md bg-hover p-3 text-xs"><code>{`curl -H "Authorization: Bearer qp_…" \\\n  ${baseUrl}/api/v1/projects/${projectId}/items?status=TODO`}</code></pre>
         <p className="mt-2 text-sm"><a className="underline" href="/api/v1/openapi.json">OpenAPI description</a> · 120 requests per minute per token</p>
       </Section>
@@ -118,7 +131,14 @@ export function WebhooksManager({ projectId, webhooks, baseUrl }: Readonly<{ pro
                       <span className="min-w-0 flex-1 truncate font-medium" title={w.url}>{w.url}</span>
                       <Switch checked={w.active} label={`Webhook ${w.url} active`} onChange={async (active) => { await updateWebhook(projectId, w.id, { active }); router.refresh(); }} />
                       <Button size="sm" variant="secondary" loading={testing === w.id} onClick={() => test(w)} icon={<Send size={13} />}>Send test</Button>
-                      <button type="button" className="icon-button hover:!text-danger" aria-label={`Delete webhook ${w.url}`} onClick={() => remove(w)}><Trash2 size={14} /></button>
+                      {confirmDeleteId === w.id ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Button type="button" size="sm" variant="danger" onClick={() => remove(w)}>Delete</Button>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmDeleteId(null)}>Cancel</Button>
+                        </span>
+                      ) : (
+                        <button type="button" className="icon-button hover:!text-danger" aria-label={`Delete webhook ${w.url}`} onClick={() => setConfirmDeleteId(w.id)}><Trash2 size={14} /></button>
+                      )}
                     </div>
                     <p className="text-xs text-muted">
                       {w.events === "*" ? "All events" : w.events.split(",").map((e) => EVENT_LABEL[e] ?? e).join(", ")}

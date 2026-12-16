@@ -72,7 +72,7 @@ export const POST = route<{ projectId: string }>(async ({ req, params }) => {
 
   const created = await createNode(params.projectId, str(body.parentId, "parentId") ?? null, type.id, title, (body.fields as Record<string, unknown>) ?? {}, str(body.sprintId, "sprintId") ?? null, str(body.status, "status"));
   const extra: Record<string, unknown> = {};
-  for (const key of ["description", "assigneeId", "startDate", "endDate"] as const) if (body[key] !== undefined) extra[key] = body[key];
+  for (const key of ["description", "assigneeId", "startDate", "endDate", "obsidianPath", "coverAttachmentId", "coverColor"] as const) if (body[key] !== undefined) extra[key] = body[key];
   if (Object.keys(extra).length > 0) {
     const result = await updateNode(params.projectId, created.id, extra);
     if (result.error) throw new ApiError(400, "invalid_request", result.error);

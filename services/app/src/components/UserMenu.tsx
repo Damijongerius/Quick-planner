@@ -15,7 +15,8 @@ export function UserMenu() {
 
   if (!session?.user) return null;
 
-  const isDamian = session.user.email === "damianojongerius@gmail.com";
+  const wolEmail = process.env.NEXT_PUBLIC_WOL_EMAIL;
+  const canWakePc = Boolean(wolEmail && session.user.email === wolEmail);
 
   return (
     <>
@@ -27,7 +28,7 @@ export function UserMenu() {
             <span className="truncate text-xs text-faint">{session.user.email}</span>
           </span>
         </Link>
-        {isDamian && (
+        {canWakePc && (
           <button type="button" className="icon-button" title="Wake PC" aria-label="Wake PC" onClick={() => setIsWakeModalOpen(true)}>
             <Power size={16} />
           </button>
@@ -45,7 +46,7 @@ export function UserMenu() {
         </button>
       </div>
 
-      {isDamian && <WakePcModal isOpen={isWakeModalOpen} onClose={() => setIsWakeModalOpen(false)} />}
+      {canWakePc && <WakePcModal isOpen={isWakeModalOpen} onClose={() => setIsWakeModalOpen(false)} />}
     </>
   );
 }

@@ -8,12 +8,16 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/quickplanner?schema=public
+      - DATABASE_URL=${DATABASE_URL:-postgresql://db:5432/quickplanner?schema=public}
+      - PGUSER=${POSTGRES_USER:-postgres}
+      - PGPASSWORD=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       # Signs session tokens: generate with `openssl rand -base64 32`. Never use a guessable value.
       - AUTH_SECRET=${AUTH_SECRET:?set AUTH_SECRET in your environment or .env}
-      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:?set MCP_AUTH_TOKEN in your environment or .env}
       - AUTH_URL=http://localhost:3000
       - AUTH_TRUST_HOST=true
+      - UPLOADS_DIR=/app/data/uploads
+    volumes:
+      - uploads_data_arm64:/app/data/uploads
     depends_on:
       - db
     restart: always
@@ -23,31 +27,15 @@ services:
     platform: linux/arm64
     container_name: planner-db-arm64
     restart: always
-
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=quickplanner
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_DB=${POSTGRES_DB:-quickplanner}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data_arm64:/var/lib/postgresql/data
 
-  mcp:
-    build:
-      context: .
-      dockerfile: services/mcp/Dockerfile
-    platform: linux/arm64
-    container_name: planner-mcp-arm64
-    # No published port: only the app container needs to reach the MCP server.
-    expose:
-      - "3001"
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/quickplanner?schema=public
-      - PORT=3001
-      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:?set MCP_AUTH_TOKEN in your environment or .env}
-    depends_on:
-      - db
-    restart: always
 volumes:
   postgres_data_arm64:
+  uploads_data_arm64:

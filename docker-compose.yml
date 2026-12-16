@@ -10,37 +10,22 @@ services:
       - ./services/app/.env
     environment:
       - NODE_ENV=development
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/planner_db?schema=public
+      - DATABASE_URL=${DATABASE_URL:-postgresql://db:5432/planner_db?schema=public}
+      - PGUSER=${POSTGRES_USER:-postgres}
+      - PGPASSWORD=${POSTGRES_PASSWORD:-postgres}
       - AUTH_URL=http://localhost:3000
       - AUTH_TRUST_HOST=true
       - NODE_OPTIONS=--dns-result-order=ipv4first
       - WATCHPACK_POLLING=true
+      - UPLOADS_DIR=/app/data/uploads
       # Local-only login without Google (only activates because AUTH_URL is localhost; see README).
       - AUTH_DEV_LOGIN=${AUTH_DEV_LOGIN:-true}
-      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-dev-only-change-me}
     volumes:
       - ./services/app:/app
       - /app/node_modules
       - /app/.next
+      - uploads_data:/app/data/uploads
     command: ./dev.sh
-    depends_on:
-      - db
-    restart: always
-
-  mcp:
-    build:
-      context: .
-      dockerfile: services/mcp/Dockerfile
-    container_name: planner-mcp
-    ports:
-      - "127.0.0.1:3001:3001"
-    environment:
-      - DATABASE_URL=postgresql://postgres:postgres@db:5432/planner_db?schema=public
-      - PORT=3001
-      # The app sends this as a bearer token; the MCP server refuses to start without it.
-      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN:-dev-only-change-me}
-    volumes:
-      - ./services/mcp/src:/app/services/mcp/src
     depends_on:
       - db
     restart: always
@@ -50,9 +35,9 @@ services:
     container_name: planner-db
     restart: always
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
-      - POSTGRES_DB=planner_db
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
+      - POSTGRES_DB=${POSTGRES_DB:-planner_db}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -60,3 +45,4 @@ services:
 
 volumes:
   postgres_data:
+  uploads_data:

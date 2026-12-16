@@ -22,3 +22,4 @@ export * from "./actions/importExport";
 export * from "./actions/templates";
 export * from "./actions/apiTokens";
 export * from "./actions/webhooks";
+export * from "./actions/attachments";

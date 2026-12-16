@@ -12,7 +12,12 @@ export default async function IntegrationsPage({ params }: Readonly<{ params: Pr
 
   return (
     <div className="canvas-content" style={{ maxWidth: 860 }}>
-      <WebhooksManager projectId={projectId} webhooks={webhooks} baseUrl={appBaseUrl()} />
+      <WebhooksManager
+        projectId={projectId}
+        webhooks={webhooks}
+        baseUrl={appBaseUrl()}
+        obsidianVault={project?.obsidianVault ?? null}
+      />
     </div>
   );
 }

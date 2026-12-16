@@ -38,7 +38,7 @@ COPY --from=builder /app/package.json ./
 
 # Copy and setup startup script
 COPY start.sh ./
-RUN chmod +x start.sh
+RUN chmod +x start.sh && mkdir -p /app/data/uploads
 
 EXPOSE 3000
 CMD ["./start.sh"]

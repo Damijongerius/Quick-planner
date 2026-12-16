@@ -70,8 +70,8 @@ export async function getRootNodes(projectId: string, showArchived: boolean = fa
     include: {
       type: { include: { fields: true } },
       assignee: ASSIGNEE,
-      _count: { select: { comments: true } },
-      childLinks: { include: { childNode: { include: { assignee: ASSIGNEE, _count: { select: { comments: true } }, type: { include: { fields: true } }, sprint: true } } } },
+      _count: { select: { comments: true, attachments: true } },
+      childLinks: { include: { childNode: { include: { assignee: ASSIGNEE, _count: { select: { comments: true, attachments: true } }, type: { include: { fields: true } }, sprint: true } } } },
       blockedBy: { include: { blockingNode: { include: { type: true } } } },
       blocking: { include: { blockedNode: { include: { type: true } } } },
       sprint: true
@@ -89,7 +89,7 @@ export async function getAllNodes(projectId: string): Promise<Node[]> {
     include: {
       type: { include: { fields: true } },
       assignee: ASSIGNEE,
-      _count: { select: { comments: true } },
+      _count: { select: { comments: true, attachments: true } },
       parentLinks: { include: { parentNode: { include: { type: true } } } },
       blockedBy: { include: { blockingNode: { include: { type: true } } } },
       sprint: true

@@ -1,17 +1,18 @@
 "use client";
 
-import React from 'react';
+import React from "react";
 import { FormField } from "./ui/FormField";
 import { DependencyManager } from "./DependencyManager";
 import { CustomFieldRenderer } from "./CustomFieldRenderer";
-import { AutoGrowingTextarea } from "./ui/AutoGrowingTextarea";
+import { MarkdownEditor } from "./markdown/MarkdownEditor";
+import { AttachmentsSection } from "./attachments/AttachmentsSection";
+import { ObsidianNodeLink } from "./obsidian/ObsidianNodeLink";
 import { Select } from "./ui/Select";
 import { Input } from "./ui/Input";
 import { assignNodeToSprint, updateNodeStatus, updateNode, addDependency, removeDependency } from "@/lib/actions";
 import { useProject } from "./ProjectContext";
 import { useToast } from "./ui/Toast";
-import { statusMeta } from "@/lib/statusMeta";
-import { STATUS_OPTIONS } from "@/lib/statusMeta";
+import { statusMeta, STATUS_OPTIONS } from "@/lib/statusMeta";
 import { Node, Sprint, NodeType } from "@/lib/types";
 
 interface NodeDetailsTabProps {
@@ -40,73 +41,98 @@ interface NodeDetailsTabProps {
   onNodeUpdated?: () => void;
 }
 
-export function NodeDetailsTab({ 
-  node, nodeTypes, title, setTitle, description, setDescription, status, setStatus,
-  sprintId, setSprintId, assigneeId, setAssigneeId, startDate, setStartDate, endDate, setEndDate,
-  content, setContent, sprints, allNodes, projectId, isReadOnly, onNodeUpdated
-}: Readonly<NodeDetailsTabProps>) {
-  
-  const isGanttEnabled = node.type?.boardConfig?.preferredView !== 'KANBAN';
-  const isSprintEligible = node.type?.isSprintEligible !== false;
+function useNodeDetailActions(props: Readonly<NodeDetailsTabProps>) {
+  const { node, projectId, isReadOnly, status, setStatus, sprintId, setSprintId, assigneeId, setAssigneeId, onNodeUpdated } = props;
+  const { toast } = useToast();
 
-  const handleSprintChangeLocal = async (newId: string | null) => {
+  const onSprintChange = async (newId: string | null) => {
     if (isReadOnly) return;
-    const previous = sprintId;
+    const prev = sprintId;
     setSprintId(newId);
     try {
       await assignNodeToSprint(projectId, node.id, newId);
-    } catch (error) {
-      console.error("Failed to change sprint", error);
-      setSprintId(previous);
+    } catch {
+      setSprintId(prev);
+      toast({ kind: "error", message: "Could not update sprint" });
     }
     onNodeUpdated?.();
   };
 
-  const handleStatusChangeLocal = async (newStatus: string) => {
+  const onStatusChange = async (newStatus: string) => {
     if (isReadOnly) return;
-    const previous = status;
+    const prev = status;
     setStatus(newStatus);
     try {
       await updateNodeStatus(projectId, node.id, newStatus);
       toast({
         message: `Status → ${statusMeta(newStatus).label}`,
-        action: { label: "Undo", onClick: async () => { await updateNodeStatus(projectId, node.id, previous); setStatus(previous); onNodeUpdated?.(); } },
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            await updateNodeStatus(projectId, node.id, prev);
+            setStatus(prev);
+            onNodeUpdated?.();
+          },
+        },
       });
-    } catch (error) {
-      console.error("Failed to change status", error);
-      setStatus(previous);
+    } catch {
+      setStatus(prev);
+      toast({ kind: "error", message: "Could not update status" });
     }
     onNodeUpdated?.();
   };
 
-  const statusOptions = STATUS_OPTIONS;
-  const { members, currentUserId } = useProject();
-  const { toast } = useToast();
-
-  const assigneeOptions = [
-    { value: "none", label: "Unassigned" },
-    ...members.map((m) => ({ value: m.id, label: m.isYou ? `${m.name || m.email} (you)` : (m.name || m.email || "Member") })),
-  ];
-
-  const handleAssigneeChange = async (newId: string | null) => {
+  const onAssigneeChange = async (newId: string | null) => {
     if (isReadOnly) return;
-    const previous = assigneeId;
+    const prev = assigneeId;
     setAssigneeId(newId);
     const result = await updateNode(projectId, node.id, { assigneeId: newId });
     if (result?.error) {
-      alert(result.error);
-      setAssigneeId(previous);
+      toast({ kind: "error", message: result.error });
+      setAssigneeId(prev);
     }
     onNodeUpdated?.();
   };
 
+  const onAddDependency = async (id: string) => {
+    if (isReadOnly || id === "none") return;
+    const result = await addDependency(projectId, node.id, id);
+    if (result?.error) toast({ kind: "error", message: result.error });
+    onNodeUpdated?.();
+  };
+
+  const onRemoveDependency = async (id: string) => {
+    if (isReadOnly) return;
+    await removeDependency(projectId, id);
+    onNodeUpdated?.();
+  };
+
+  return { onSprintChange, onStatusChange, onAssigneeChange, onAddDependency, onRemoveDependency };
+}
+
+export function NodeDetailsTab(props: Readonly<NodeDetailsTabProps>) {
+  const {
+    node, nodeTypes, title, setTitle, description, setDescription, status,
+    sprintId, assigneeId, startDate, setStartDate, endDate, setEndDate,
+    content, setContent, sprints, allNodes, projectId, isReadOnly, onNodeUpdated,
+  } = props;
+  const { project, members, currentUserId } = useProject();
+  const actions = useNodeDetailActions(props);
+
+  const isGanttEnabled = node.type?.boardConfig?.preferredView !== "KANBAN";
+  const isSprintEligible = node.type?.isSprintEligible !== false;
+  const assigneeOptions = [
+    { value: "none", label: "Unassigned" },
+    ...members.map((m) => ({
+      value: m.id,
+      label: m.isYou ? `${m.name || m.email} (you)` : (m.name || m.email || "Member"),
+    })),
+  ];
   const sprintOptions = React.useMemo(() => {
-    const activeAndPlanned = sprints.filter(s => s.status !== 'COMPLETED' || s.id === sprintId);
-    return [
-      { value: "none", label: "Backlog" },
-      ...activeAndPlanned.map((s) => ({ value: s.id, label: s.name }))
-    ];
+    const activeAndPlanned = sprints.filter((s) => s.status !== "COMPLETED" || s.id === sprintId);
+    return [{ value: "none", label: "Backlog" }, ...activeAndPlanned.map((s) => ({ value: s.id, label: s.name }))];
   }, [sprints, sprintId]);
+  const fields = nodeTypes.find((nt) => nt.id === node.type?.id)?.fields || node.type?.fields || [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -119,47 +145,40 @@ export function NodeDetailsTab({
 
       <div className="grid gap-3" style={{ gridTemplateColumns: isSprintEligible ? "1fr 1fr" : "1fr" }}>
         <FormField label="Status">
-          <Select options={statusOptions} value={status} onChange={handleStatusChangeLocal} disabled={isReadOnly} />
+          <Select options={STATUS_OPTIONS} value={status} onChange={actions.onStatusChange} disabled={isReadOnly} />
         </FormField>
         {isSprintEligible && (
           <FormField label="Sprint">
-            <Select options={sprintOptions} value={sprintId || "none"} onChange={(val) => handleSprintChangeLocal(val === "none" ? null : val)} disabled={isReadOnly} />
+            <Select options={sprintOptions} value={sprintId || "none"} onChange={(val) => actions.onSprintChange(val === "none" ? null : val)} disabled={isReadOnly} />
           </FormField>
         )}
       </div>
 
       <FormField label="Assignee">
-        <Select options={assigneeOptions} value={assigneeId || "none"} onChange={(val) => handleAssigneeChange(val === "none" ? null : val)} disabled={isReadOnly} />
+        <Select options={assigneeOptions} value={assigneeId || "none"} onChange={(val) => actions.onAssigneeChange(val === "none" ? null : val)} disabled={isReadOnly} />
         {!isReadOnly && assigneeId !== currentUserId && currentUserId && (
-          <button type="button" onClick={() => handleAssigneeChange(currentUserId)} className="mt-1 text-xs text-accent hover:underline">Assign to me</button>
+          <button type="button" onClick={() => actions.onAssigneeChange(currentUserId)} className="mt-1 text-xs text-accent hover:underline">Assign to me</button>
         )}
       </FormField>
 
       {isGanttEnabled && (
         <div className="grid grid-cols-2 gap-3">
-          <FormField label="Start date">
-            <Input type="date" value={startDate} onChange={(e) => !isReadOnly && setStartDate(e.target.value)} disabled={isReadOnly} />
-          </FormField>
-          <FormField label="End date">
-            <Input type="date" value={endDate} min={startDate || undefined} onChange={(e) => !isReadOnly && setEndDate(e.target.value)} disabled={isReadOnly} />
-          </FormField>
+          <FormField label="Start date"><Input type="date" value={startDate} onChange={(e) => !isReadOnly && setStartDate(e.target.value)} disabled={isReadOnly} /></FormField>
+          <FormField label="End date"><Input type="date" value={endDate} min={startDate || undefined} onChange={(e) => !isReadOnly && setEndDate(e.target.value)} disabled={isReadOnly} /></FormField>
         </div>
       )}
 
       <FormField label="Description">
-        <AutoGrowingTextarea value={description} onChange={(e) => !isReadOnly && setDescription(e.target.value)} placeholder="Add more detail…" disabled={isReadOnly} />
+        <MarkdownEditor value={description} onChange={(val) => !isReadOnly && setDescription(val)} projectId={projectId} nodeId={node.id} placeholder="Add details in Markdown… paste or drop images and PDFs" disabled={isReadOnly} ariaLabel="Description" />
       </FormField>
 
-      <CustomFieldRenderer fields={nodeTypes.find(nt => nt.id === node.type?.id)?.fields || node.type?.fields || []} content={content} onChange={(name: string, val: string | number | boolean) => !isReadOnly && setContent((p) => ({ ...p, [name]: val }))} disabled={isReadOnly} />
+      <CustomFieldRenderer fields={fields} content={content} projectId={projectId} nodeId={node.id} onChange={(name, val) => !isReadOnly && setContent((p) => ({ ...p, [name]: val }))} disabled={isReadOnly} />
 
-      <DependencyManager
-        dependencies={node.blockedBy || []}
-        allNodes={allNodes}
-        currentNodeId={node.id}
-        disabled={isReadOnly}
-        onAdd={async (id: string) => { if (!isReadOnly && id !== "none") { const result = await addDependency(projectId, node.id, id); if (result?.error) alert(result.error); onNodeUpdated?.(); } }}
-        onRemove={async (id: string) => { if (!isReadOnly) { await removeDependency(projectId, id); onNodeUpdated?.(); } }}
-      />
+      <AttachmentsSection projectId={projectId} nodeId={node.id} coverAttachmentId={node.coverAttachmentId ?? null} coverColor={node.coverColor ?? null} isReadOnly={isReadOnly} onCoverChange={() => onNodeUpdated?.()} />
+
+      <ObsidianNodeLink projectId={projectId} projectName={project.name} node={node} vaultName={project.obsidianVault} isReadOnly={isReadOnly} onPathSaved={() => onNodeUpdated?.()} />
+
+      <DependencyManager dependencies={node.blockedBy || []} allNodes={allNodes} currentNodeId={node.id} disabled={isReadOnly} onAdd={actions.onAddDependency} onRemove={actions.onRemoveDependency} />
     </div>
   );
 }
