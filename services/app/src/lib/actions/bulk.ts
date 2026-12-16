@@ -17,6 +17,7 @@ import {
   requireProjectAccess,
   toResult,
   type ActionResult,
+  type Db,
 } from "./helpers";
 
 const MAX_BULK = 200;
@@ -55,90 +56,219 @@ export type BulkPatch = { status?: string; assigneeId?: string | null; sprintId?
 export type BulkPrevious = { id: string; status: string; assigneeId: string | null; sprintId: string | null; isArchived: boolean };
 export type BulkResult = ActionResult & { count?: number; previous?: BulkPrevious[] };
 
+type BulkTouched = { id: string; title: string; status: string; fields: string[]; from?: string };
+
+type BulkNode = {
+  id: string;
+  title: string;
+  status: string;
+  assigneeId: string | null;
+  sprintId: string | null;
+  isArchived: boolean;
+  assignee: { name: string | null; email: string | null } | null;
+};
+
+type BulkApplyContext = {
+  projectId: string;
+  userId: string;
+  sprintName: string;
+  assigneeName: string | null;
+};
+
+async function validateBulkTargets(tx: Db, projectId: string, ids: string[], patch: BulkPatch) {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) throw new UserError("Select at least one item");
+  if (unique.length > MAX_BULK) throw new UserError(`You can change up to ${MAX_BULK} items at once`);
+  if (patch.status !== undefined && !isNodeStatus(patch.status)) throw new UserError(`Invalid status: ${patch.status}`);
+
+  if (patch.assigneeId) {
+    const member = await tx.project.findFirst({
+      where: { id: projectId, OR: [{ userId: patch.assigneeId }, { members: { some: { userId: patch.assigneeId } } }] },
+      select: { id: true },
+    });
+    if (!member) throw new UserError("That person isn't a member of this project");
+  }
+
+  let sprintName = "Backlog";
+  if (patch.sprintId) {
+    const sprint = await tx.sprint.findFirst({ where: { id: patch.sprintId, projectId }, select: { name: true } });
+    if (!sprint) throw new UserError("Sprint not found");
+    sprintName = sprint.name;
+  }
+
+  const nodes = await tx.node.findMany({
+    where: { id: { in: unique }, projectId },
+    include: { assignee: { select: { name: true, email: true } } },
+  });
+  if (nodes.length !== unique.length) throw new UserError("Some of these items no longer exist");
+
+  const assigneeName = await resolveAssigneeName(tx, patch.assigneeId);
+  return { nodes, sprintName, assigneeName };
+}
+
+async function resolveAssigneeName(tx: Db, assigneeId: string | null | undefined): Promise<string | null> {
+  if (!assigneeId) return null;
+  const person = await tx.user.findUnique({ where: { id: assigneeId }, select: { name: true, email: true } });
+  return person?.name || person?.email || "Someone";
+}
+
+function changedOrUndefined<T>(next: T | undefined, current: T): T | undefined {
+  return next !== undefined && next !== current ? next : undefined;
+}
+
+function changedNullableId(next: string | null | undefined, current: string | null): string | null | undefined {
+  if (next === undefined) return undefined;
+  const normalized = next || null;
+  return normalized !== current ? normalized : undefined;
+}
+
+function buildBulkPatch(node: BulkNode, patch: BulkPatch): {
+  status?: string;
+  assigneeId?: string | null;
+  sprintId?: string | null;
+  isArchived?: boolean;
+  touched: BulkTouched | null;
+} {
+  const status = changedOrUndefined(patch.status, node.status);
+  const assigneeId = changedNullableId(patch.assigneeId, node.assigneeId);
+  const sprintId = changedNullableId(patch.sprintId, node.sprintId);
+  const isArchived = changedOrUndefined(patch.isArchived, node.isArchived);
+
+  const fields: string[] = [];
+  if (status !== undefined) fields.push("status");
+  if (assigneeId !== undefined) fields.push("assignee");
+  if (sprintId !== undefined) fields.push("sprint");
+  if (isArchived !== undefined) fields.push("archived");
+
+  if (fields.length === 0) return { status, assigneeId, sprintId, isArchived, touched: null };
+
+  const touched: BulkTouched = {
+    id: node.id,
+    title: node.title,
+    status: status ?? node.status,
+    fields,
+  };
+  if (status !== undefined) touched.from = node.status;
+
+  return { status, assigneeId, sprintId, isArchived, touched };
+}
+
+async function applyBulkStatus(tx: Db, ctx: BulkApplyContext, node: BulkNode, nextStatus: string): Promise<string[]> {
+  await tx.node.update({ where: { id: node.id }, data: { status: nextStatus, completedAt: completedAtFor(node.status, nextStatus) } });
+  await propagateStatusUpwards(ctx.projectId, node.id, ctx.userId, tx);
+  await logHistoryEvent(
+    { projectId: ctx.projectId, nodeId: node.id, action: "STATUS_CHANGE", entityType: "NODE", entityName: node.title, oldValue: node.status, newValue: nextStatus, userId: ctx.userId },
+    tx,
+  );
+  const watchers = await watcherIds(tx, node.id);
+  if (!watchers.some((w) => w !== ctx.userId)) return [];
+  const actor = await displayName(tx, ctx.userId);
+  return createNotifications(tx, {
+    projectId: ctx.projectId,
+    nodeId: node.id,
+    actorId: ctx.userId,
+    type: "STATUS",
+    recipients: watchers,
+    title: `${actor} moved “${node.title}” to ${statusMeta(nextStatus).label}`,
+  });
+}
+
+async function applyBulkAssignee(tx: Db, ctx: BulkApplyContext, node: BulkNode, nextAssigneeId: string | null): Promise<string[]> {
+  await tx.node.update({ where: { id: node.id }, data: { assigneeId: nextAssigneeId } });
+  await logHistoryEvent(
+    {
+      projectId: ctx.projectId,
+      nodeId: node.id,
+      action: "ASSIGN",
+      entityType: "NODE",
+      entityName: node.title,
+      oldValue: node.assignee ? (node.assignee.name || node.assignee.email || "Someone") : "Unassigned",
+      newValue: ctx.assigneeName ?? "Unassigned",
+      userId: ctx.userId,
+    },
+    tx,
+  );
+  if (!nextAssigneeId) return [];
+  await addWatchers(tx, node.id, [nextAssigneeId]);
+  const actor = await displayName(tx, ctx.userId);
+  return createNotifications(tx, {
+    projectId: ctx.projectId,
+    nodeId: node.id,
+    actorId: ctx.userId,
+    type: "ASSIGNED",
+    recipients: [nextAssigneeId],
+    title: `${actor} assigned you to “${node.title}”`,
+  });
+}
+
+async function applyBulkSprint(tx: Db, ctx: BulkApplyContext, node: BulkNode, nextSprintId: string | null) {
+  // Open children follow their parent, like moving a single item does.
+  const descendants = await collectDescendantIds(tx, ctx.projectId, node.id, (c) => c.status !== "DONE" && !c.isArchived);
+  await tx.node.updateMany({ where: { id: { in: [node.id, ...descendants] }, projectId: ctx.projectId }, data: { sprintId: nextSprintId } });
+  await logHistoryEvent(
+    { projectId: ctx.projectId, nodeId: node.id, action: "MOVE", entityType: "NODE", entityName: node.title, newValue: ctx.sprintName, userId: ctx.userId },
+    tx,
+  );
+}
+
+async function applyBulkArchive(tx: Db, ctx: BulkApplyContext, node: BulkNode, nextArchived: boolean) {
+  await tx.node.update({ where: { id: node.id }, data: { isArchived: nextArchived } });
+  await logHistoryEvent(
+    { projectId: ctx.projectId, nodeId: node.id, action: nextArchived ? "ARCHIVE" : "RESTORE", entityType: "NODE", entityName: node.title, userId: ctx.userId },
+    tx,
+  );
+  await propagateStatusUpwards(ctx.projectId, node.id, ctx.userId, tx);
+}
+
+async function applyBulkNodeUpdates(
+  tx: Db,
+  ctx: BulkApplyContext,
+  nodes: BulkNode[],
+  patch: BulkPatch,
+): Promise<{ pushIds: string[]; touched: BulkTouched[] }> {
+  const pushIds: string[] = [];
+  const touched: BulkTouched[] = [];
+
+  for (const node of nodes) {
+    const diff = buildBulkPatch(node, patch);
+    if (diff.touched) touched.push(diff.touched);
+    if (diff.status !== undefined) pushIds.push(...await applyBulkStatus(tx, ctx, node, diff.status));
+    if (diff.assigneeId !== undefined) pushIds.push(...await applyBulkAssignee(tx, ctx, node, diff.assigneeId));
+    if (diff.sprintId !== undefined) await applyBulkSprint(tx, ctx, node, diff.sprintId);
+    if (diff.isArchived !== undefined) await applyBulkArchive(tx, ctx, node, diff.isArchived);
+  }
+  return { pushIds, touched };
+}
+
+function recordBulkEffects(projectId: string, userId: string, pushIds: string[], touched: BulkTouched[]) {
+  revalidateViews(projectId);
+  publishChange(projectId, "nodes", userId);
+  pushNotifications(pushIds);
+  for (const t of touched.slice(0, 100)) {
+    emitWebhook(projectId, "item.updated", { actorId: userId, item: { id: t.id, title: t.title, status: t.status }, changed: t.fields });
+    if (t.from) {
+      emitWebhook(projectId, "item.status_changed", { actorId: userId, item: { id: t.id, title: t.title, status: t.status }, from: t.from, to: t.status });
+    }
+  }
+}
+
 /** Change several items at once. Returns what they were before, so the caller can offer "Undo". */
 export async function bulkUpdateNodes(projectId: string, ids: string[], patch: BulkPatch): Promise<BulkResult> {
   const userId = await requireProjectAccess(projectId);
   let previous: BulkPrevious[] = [];
-  const pushIds: string[] = [];
-  const touched: { id: string; title: string; status: string; fields: string[]; from?: string }[] = [];
+  let pushIds: string[] = [];
+  let touched: BulkTouched[] = [];
 
   const result = await toResult(() => prisma.$transaction(async (tx) => {
-    const unique = [...new Set(ids)];
-    if (unique.length === 0) throw new UserError("Select at least one item");
-    if (unique.length > MAX_BULK) throw new UserError(`You can change up to ${MAX_BULK} items at once`);
-    if (patch.status !== undefined && !isNodeStatus(patch.status)) throw new UserError(`Invalid status: ${patch.status}`);
-
-    if (patch.assigneeId) {
-      const ok = await tx.project.findFirst({ where: { id: projectId, OR: [{ userId: patch.assigneeId }, { members: { some: { userId: patch.assigneeId } } }] }, select: { id: true } });
-      if (!ok) throw new UserError("That person isn't a member of this project");
-    }
-    let sprintName = "Backlog";
-    if (patch.sprintId) {
-      const sprint = await tx.sprint.findFirst({ where: { id: patch.sprintId, projectId }, select: { name: true } });
-      if (!sprint) throw new UserError("Sprint not found");
-      sprintName = sprint.name;
-    }
-
-    const nodes = await tx.node.findMany({ where: { id: { in: unique }, projectId }, include: { assignee: { select: { name: true, email: true } } } });
-    if (nodes.length !== unique.length) throw new UserError("Some of these items no longer exist");
+    const { nodes, sprintName, assigneeName } = await validateBulkTargets(tx, projectId, ids, patch);
     previous = nodes.map((n) => ({ id: n.id, status: n.status, assigneeId: n.assigneeId, sprintId: n.sprintId, isArchived: n.isArchived }));
-
-    let assigneeName: string | null = null;
-    if (patch.assigneeId) {
-      const person = await tx.user.findUnique({ where: { id: patch.assigneeId }, select: { name: true, email: true } });
-      assigneeName = person?.name || person?.email || "Someone";
-    }
-
-    for (const node of nodes) {
-      const fields: string[] = [];
-      if (patch.status !== undefined && patch.status !== node.status) fields.push("status");
-      if (patch.assigneeId !== undefined && (patch.assigneeId || null) !== node.assigneeId) fields.push("assignee");
-      if (patch.sprintId !== undefined && (patch.sprintId || null) !== node.sprintId) fields.push("sprint");
-      if (patch.isArchived !== undefined && patch.isArchived !== node.isArchived) fields.push("archived");
-      if (fields.length > 0) touched.push({ id: node.id, title: node.title, status: fields.includes("status") ? (patch.status as string) : node.status, fields, ...(fields.includes("status") ? { from: node.status } : {}) });
-      if (patch.status !== undefined && patch.status !== node.status) {
-        await tx.node.update({ where: { id: node.id }, data: { status: patch.status, completedAt: completedAtFor(node.status, patch.status) } });
-        await propagateStatusUpwards(projectId, node.id, userId, tx);
-        await logHistoryEvent({ projectId, nodeId: node.id, action: "STATUS_CHANGE", entityType: "NODE", entityName: node.title, oldValue: node.status, newValue: patch.status, userId }, tx);
-        const watchers = await watcherIds(tx, node.id);
-        if (watchers.some((w) => w !== userId)) {
-          pushIds.push(...await createNotifications(tx, { projectId, nodeId: node.id, actorId: userId, type: "STATUS", recipients: watchers, title: `${await displayName(tx, userId)} moved “${node.title}” to ${statusMeta(patch.status).label}` }));
-        }
-      }
-      if (patch.assigneeId !== undefined && (patch.assigneeId || null) !== node.assigneeId) {
-        await tx.node.update({ where: { id: node.id }, data: { assigneeId: patch.assigneeId || null } });
-        await logHistoryEvent({
-          projectId, nodeId: node.id, action: "ASSIGN", entityType: "NODE", entityName: node.title,
-          oldValue: node.assignee ? (node.assignee.name || node.assignee.email || "Someone") : "Unassigned",
-          newValue: assigneeName ?? "Unassigned", userId,
-        }, tx);
-        if (patch.assigneeId) {
-          await addWatchers(tx, node.id, [patch.assigneeId]);
-          pushIds.push(...await createNotifications(tx, { projectId, nodeId: node.id, actorId: userId, type: "ASSIGNED", recipients: [patch.assigneeId], title: `${await displayName(tx, userId)} assigned you to “${node.title}”` }));
-        }
-      }
-      if (patch.sprintId !== undefined && (patch.sprintId || null) !== node.sprintId) {
-        // Open children follow their parent, like moving a single item does.
-        const descendants = await collectDescendantIds(tx, projectId, node.id, (c) => c.status !== "DONE" && !c.isArchived);
-        await tx.node.updateMany({ where: { id: { in: [node.id, ...descendants] }, projectId }, data: { sprintId: patch.sprintId || null } });
-        await logHistoryEvent({ projectId, nodeId: node.id, action: "MOVE", entityType: "NODE", entityName: node.title, newValue: sprintName, userId }, tx);
-      }
-      if (patch.isArchived !== undefined && patch.isArchived !== node.isArchived) {
-        await tx.node.update({ where: { id: node.id }, data: { isArchived: patch.isArchived } });
-        await logHistoryEvent({ projectId, nodeId: node.id, action: patch.isArchived ? "ARCHIVE" : "RESTORE", entityType: "NODE", entityName: node.title, userId }, tx);
-        await propagateStatusUpwards(projectId, node.id, userId, tx);
-      }
-    }
+    const applied = await applyBulkNodeUpdates(tx, { projectId, userId, sprintName, assigneeName }, nodes, patch);
+    pushIds = applied.pushIds;
+    touched = applied.touched;
   }, { timeout: 20_000 }));
 
   if (!result.error) {
-    revalidateViews(projectId);
-    publishChange(projectId, "nodes", userId);
-    pushNotifications(pushIds);
-    for (const t of touched.slice(0, 100)) {
-      emitWebhook(projectId, "item.updated", { actorId: userId, item: { id: t.id, title: t.title, status: t.status }, changed: t.fields });
-      if (t.from) emitWebhook(projectId, "item.status_changed", { actorId: userId, item: { id: t.id, title: t.title, status: t.status }, from: t.from, to: t.status });
-    }
+    recordBulkEffects(projectId, userId, pushIds, touched);
   }
   return { ...result, count: ids.length, previous };
 }

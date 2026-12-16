@@ -8,6 +8,7 @@ import { registerCommentTools } from "./toolsComments";
 import { registerSearchTools } from "./toolsSearch";
 import { registerBulkTools } from "./toolsBulk";
 import { registerNodeTypeTools } from "./toolsNodeTypes";
+import { registerAttachmentTools } from "./toolsAttachments";
 import { registerResources } from "./resources";
 import { registerPrompts } from "./prompts";
 
@@ -29,6 +30,7 @@ export function createMcpServer(ctx: McpAuthContext): McpServer {
   registerSearchTools(server, ctx);
   registerBulkTools(server, ctx);
   registerNodeTypeTools(server, ctx);
+  registerAttachmentTools(server, ctx);
   registerResources(server);
   registerPrompts(server);
 

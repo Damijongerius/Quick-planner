@@ -17,10 +17,12 @@ import {
 import { buildObsidianOpenUri } from "@/lib/obsidian/uri";
 import { IconRenderer } from "./IconPicker";
 import { useProject } from "./ProjectContext";
+import { OPEN_QUICK_CREATE_EVENT } from "./QuickCreateModal";
 import { useToast } from "./ui/Toast";
 
 export const OPEN_PALETTE_EVENT = "qp:palette";
 
+const QUICK_CREATE_ACTION_ID = "quick-create-item";
 const SEARCH_DEBOUNCE_MS = 180;
 const EMPTY_RESULTS: WorkspaceSearchResult = { items: [], projects: [] };
 const LUCIDE_NAME_RE = /^[A-Z][A-Za-z0-9]*$/;
@@ -67,30 +69,38 @@ function usePaletteTrigger(
   }, [open, onToggle, onOpen, onClose]);
 }
 
-function useWorkspaceSearch(projectId: string, query: string, open: boolean) {
-  const [result, setResult] = useState<WorkspaceSearchResult>(EMPTY_RESULTS);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+interface SearchState {
+  settledKey: string;
+  result: WorkspaceSearchResult;
+  error: string | null;
+}
+
+function useWorkspaceSearch(projectId: string, query: string, open: boolean, openEpoch: number) {
+  const requestKey = open ? `${projectId}\0${openEpoch}\0${query}` : "";
+  const [state, setState] = useState<SearchState>({
+    settledKey: "",
+    result: EMPTY_RESULTS,
+    error: null,
+  });
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     const delay = query.trim() ? SEARCH_DEBOUNCE_MS : 0;
 
-    setLoading(true);
-    setError(null);
-
     const timer = setTimeout(() => {
       searchWorkspace(projectId, query)
         .then((next) => {
           if (cancelled) return;
-          setResult(next);
-          setLoading(false);
+          setState({ settledKey: requestKey, result: next, error: null });
         })
         .catch(() => {
           if (cancelled) return;
-          setError("Could not load search results. Please try again.");
-          setLoading(false);
+          setState((prev) => ({
+            settledKey: requestKey,
+            result: prev.result,
+            error: "Could not load search results. Please try again.",
+          }));
         });
     }, delay);
 
@@ -98,12 +108,14 @@ function useWorkspaceSearch(projectId: string, query: string, open: boolean) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectId, query, open]);
+  }, [projectId, query, open, requestKey]);
 
-  return { result, loading, error };
+  const loading = open && state.settledKey !== requestKey;
+  const error = state.settledKey === requestKey ? state.error : null;
+  return { result: state.result, loading, error };
 }
 
-function useActivateEntry(projectId: string, closePalette: () => void) {
+function useActivateEntry(projectId: string, query: string, closePalette: () => void) {
   const router = useRouter();
   const { toast } = useToast();
 
@@ -130,6 +142,12 @@ function useActivateEntry(projectId: string, closePalette: () => void) {
         router.push(`/project/${encodeURIComponent(entry.project.id)}/board`);
         return;
       }
+      if (entry.command.actionId === QUICK_CREATE_ACTION_ID) {
+        window.dispatchEvent(
+          new CustomEvent(OPEN_QUICK_CREATE_EVENT, { detail: { title: query.trim() } })
+        );
+        return;
+      }
       if (entry.command.actionId === COPY_MCP_ACTION_ID) {
         void copyMcpUrl();
         return;
@@ -138,7 +156,7 @@ function useActivateEntry(projectId: string, closePalette: () => void) {
         router.push(entry.command.href);
       }
     },
-    [closePalette, copyMcpUrl, projectId, router]
+    [closePalette, copyMcpUrl, projectId, query, router]
   );
 }
 
@@ -497,16 +515,25 @@ function usePaletteNavigation({
   listRef,
   activateEntry,
 }: PaletteNavOptions) {
-  const [activeIndex, setActiveIndex] = useState(0);
+  const navKey = `${query}\0${entries.length}`;
+  const [selection, setSelection] = useState<{ key: string; index: number }>({ key: navKey, index: 0 });
+  const activeIndex = selection.key === navKey ? selection.index : 0;
   const safeIndex = entries.length === 0 ? -1 : Math.min(activeIndex, entries.length - 1);
+
+  const setActiveIndex = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      setSelection((prev) => {
+        const base = prev.key === navKey ? prev.index : 0;
+        const index = typeof next === "function" ? next(base) : next;
+        return { key: navKey, index };
+      });
+    },
+    [navKey]
+  );
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
   }, [open, inputRef]);
-
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query, entries.length]);
 
   useEffect(() => {
     if (!open || safeIndex < 0) return;
@@ -529,29 +556,48 @@ function usePaletteNavigation({
   return { safeIndex, setActiveIndex, handleInputKeyDown };
 }
 
+function buildCreateCommand(query: string): PaletteCommand {
+  const trimmed = query.trim();
+  return {
+    id: "action-quick-create",
+    label: trimmed ? `Create “${trimmed}”…` : "Create new item…",
+    actionId: QUICK_CREATE_ACTION_ID,
+    keywords: ["create", "new", "add", "item", "task"],
+    shortcut: "C",
+    iconName: "Plus",
+  };
+}
+
 /** Global Ctrl/Cmd+K command palette and workspace search across items, comments, pages, and projects. */
 export function CommandPalette({ projectId }: Readonly<{ projectId: string }>) {
-  const { project } = useProject();
-  const [open, setOpen] = useState(false);
+  const { project, isReadOnly } = useProject();
+  const [openState, setOpenState] = useState({ open: false, epoch: 0 });
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const open = openState.open;
 
-  const openPalette = useCallback(() => { setQuery(""); setOpen(true); }, []);
-  const closePalette = useCallback(() => setOpen(false), []);
-  const togglePalette = useCallback(() => {
-    setOpen((prev) => {
-      if (!prev) setQuery("");
-      return !prev;
-    });
+  const openPalette = useCallback(() => {
+    setQuery("");
+    setOpenState((prev) => ({ open: true, epoch: prev.epoch + 1 }));
   }, []);
+  const closePalette = useCallback(() => {
+    setOpenState((prev) => (prev.open ? { ...prev, open: false } : prev));
+  }, []);
+  const togglePalette = useCallback(() => {
+    if (open) closePalette();
+    else openPalette();
+  }, [open, closePalette, openPalette]);
 
   usePaletteTrigger(open, togglePalette, openPalette, closePalette);
-  const { result, loading, error } = useWorkspaceSearch(projectId, query, open);
-  const activateEntry = useActivateEntry(projectId, closePalette);
+  const { result, loading, error } = useWorkspaceSearch(projectId, query, open, openState.epoch);
+  const activateEntry = useActivateEntry(projectId, query, closePalette);
 
   const allCommands = useMemo(() => [...buildQuickCommands(projectId), COPY_MCP_COMMAND], [projectId]);
-  const filteredCommands = useMemo(() => filterCommands(allCommands, query), [allCommands, query]);
+  const filteredCommands = useMemo(() => {
+    const matched = filterCommands(allCommands, query);
+    return isReadOnly ? matched : [buildCreateCommand(query), ...matched];
+  }, [allCommands, query, isReadOnly]);
   const entries = useMemo<PaletteEntry[]>(
     () => [
       ...result.items.map((item): PaletteEntry => ({ kind: "item", id: `i-${item.id}`, item })),

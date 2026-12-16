@@ -19,6 +19,7 @@ import {
 import { createMcpServer, MCP_SERVER_NAME } from "../mcp/server";
 import { buildMatchSnippet, extractMatchDetails } from "../mcp/toolsSearch";
 import { buildBulkPatch } from "../mcp/toolsBulk";
+import { decodeAttachmentBase64, formatAttachmentMarkdown } from "../mcp/toolsAttachments";
 import { GET as mcpGet, DELETE as mcpDelete, POST as mcpPost } from "../../app/api/mcp/route";
 import { buildMcpConfigs } from "../../components/integrations/McpSetupCard";
 
@@ -261,7 +262,7 @@ async function callRealMcpServer(
   }
 }
 
-test("real createMcpServer registers all 30 tools, 4 prompts, and resource templates over Streamable HTTP", async () => {
+test("real createMcpServer registers all 32 tools, 4 prompts, and resource templates over Streamable HTTP", async () => {
   const ctx: McpAuthContext = { userId: "u1", tokenId: "t1", readOnly: true };
 
   const init = await callRealMcpServer(ctx, {
@@ -301,6 +302,7 @@ test("real createMcpServer registers all 30 tools, 4 prompts, and resource templ
     "disallow_relation",
     "get_item",
     "get_project",
+    "list_attachments",
     "list_comments",
     "list_items",
     "list_milestones",
@@ -313,6 +315,7 @@ test("real createMcpServer registers all 30 tools, 4 prompts, and resource templ
     "update_node_type",
     "update_project",
     "update_sprint",
+    "upload_attachment",
   ]);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, "object", `Tool ${tool.name} should expose an object schema`);
@@ -420,6 +423,14 @@ test("real createMcpServer blocks every mutating tool for read-only tokens and r
     { name: "delete_field_definition", arguments: { projectId: "p1", fieldId: "f1" } },
     { name: "allow_relation", arguments: { projectId: "p1", parentNodeTypeId: "nt1", childNodeTypeId: "nt2" } },
     { name: "disallow_relation", arguments: { projectId: "p1", parentNodeTypeId: "nt1", childNodeTypeId: "nt2" } },
+    {
+      name: "upload_attachment",
+      arguments: {
+        projectId: "p1",
+        filename: "diagram.png",
+        contentBase64: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]).toString("base64"),
+      },
+    },
   ];
 
   for (const call of mutatingCalls) {
@@ -517,4 +528,34 @@ test("/api/mcp route handlers reject unauthenticated POST, GET, and DELETE reque
     assert.equal(res.status, 401, `${method} /api/mcp should require auth`);
     assert.equal(res.headers.get("www-authenticate"), MCP_WWW_AUTHENTICATE);
   }
+});
+
+test("decodeAttachmentBase64 decodes valid payloads, strips data URIs/whitespace, and rejects invalid or oversized input", () => {
+  const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const b64 = Buffer.from(pngHeader).toString("base64");
+
+  assert.deepEqual(decodeAttachmentBase64(b64), pngHeader);
+  assert.deepEqual(decodeAttachmentBase64(`data:image/png;base64, ${b64.slice(0, 4)}\n${b64.slice(4)}`), pngHeader);
+
+  assert.throws(() => decodeAttachmentBase64(""), UserError);
+  assert.throws(() => decodeAttachmentBase64("   "), UserError);
+  assert.throws(() => decodeAttachmentBase64("not-valid-base64!!!"), UserError);
+  assert.throws(() => decodeAttachmentBase64("abc"), UserError);
+  assert.throws(() => decodeAttachmentBase64("data:text/plain,hello"), UserError);
+
+  // Enforce max byte size limit cleanly without accepting oversized payloads.
+  const tenBytesB64 = Buffer.alloc(10, 0x41).toString("base64");
+  assert.equal(decodeAttachmentBase64(tenBytesB64, 10).byteLength, 10);
+  assert.throws(() => decodeAttachmentBase64(tenBytesB64, 9), UserError);
+});
+
+test("formatAttachmentMarkdown renders image vs document markdown and escapes brackets", () => {
+  assert.equal(
+    formatAttachmentMarkdown("arch[v1].png", "/api/projects/p1/attachments/a1", "image/png"),
+    "![arch_v1_.png](/api/projects/p1/attachments/a1)"
+  );
+  assert.equal(
+    formatAttachmentMarkdown("spec.pdf", "/api/projects/p1/attachments/a2", "application/pdf"),
+    "[spec.pdf](/api/projects/p1/attachments/a2)"
+  );
 });

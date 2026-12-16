@@ -18,6 +18,7 @@ import { PageHeader } from "./PageHeader";
 import { useProject } from "./ProjectContext";
 import { matchesAssignee, type AssigneeFilter } from "@/lib/assignee";
 import { useUrlState } from "./ui/useUrlState";
+import { useToast } from "./ui/Toast";
 import { flagCodec, listCodec, stringCodec, stringWithDefault } from "@/lib/urlState";
 
 import { Node, NodeType, Sprint } from "@/lib/types";
@@ -41,70 +42,107 @@ const ASSIGNEE_CODEC = stringWithDefault("all");
 const STANDARD_ORDER = ["title", "status", "assignee", "sprintId", "startDate", "endDate"];
 const COLUMN_WIDTH: Record<string, string> = { status: "142px", assignee: "136px", sprintId: "150px", startDate: "84px", endDate: "84px" };
 
-export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, sprints, allNodes }: BacklogViewProps) {
-  const { isReadOnly, currentUserId, members } = useProject();
+function buildColumnOptions(nodeTypes: NodeType[]): ColumnOption[] {
+  const custom: ColumnOption[] = [];
+  const seen = new Set<string>();
+  for (const type of nodeTypes) {
+    for (const field of type.fields ?? []) {
+      if (seen.has(field.name)) continue;
+      seen.add(field.name);
+      custom.push({ id: field.name, label: field.name, group: type.name });
+    }
+  }
+  return [...STANDARD_COLUMNS, ...custom];
+}
+
+function getAvailableRootTypes(nodeTypes: NodeType[]): NodeType[] {
+  const childTypeIds = new Set(nodeTypes.flatMap((t) => t.allowedChildren?.map((ac) => ac.childNodeTypeId) || []));
+  return nodeTypes.some((t) => !childTypeIds.has(t.id))
+    ? nodeTypes.filter((t) => !childTypeIds.has(t.id))
+    : nodeTypes;
+}
+
+function nextColumnList(selectedColumns: string[], colId: string, columnOptions: ColumnOption[]): string[] {
+  const current = selectedColumns.filter((c) => c !== "title");
+  const next = current.includes(colId) ? current.filter((c) => c !== colId) : [...current, colId];
+  const customOrder = columnOptions.filter((o) => o.group).map((o) => o.id);
+  next.sort((a, b) => {
+    const ia = STANDARD_ORDER.indexOf(a);
+    const ib = STANDARD_ORDER.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return customOrder.indexOf(a) - customOrder.indexOf(b);
+  });
+  return next.length ? next : ["none"];
+}
+
+function useBacklogReorder(params: {
+  visibleRoots: Node[];
+  setNodes: React.Dispatch<React.SetStateAction<Node[]>>;
+  projectId: string;
+  toast: ReturnType<typeof useToast>["toast"];
+  refreshNodes: () => Promise<void>;
+}) {
+  const { visibleRoots, setNodes, projectId, toast, refreshNodes } = params;
+  const lists = useRef(new Map<string, ReorderList>());
+  const registry = useMemo(() => ({
+    register: (listId: string, list: ReorderList) => {
+      lists.current.set(listId, list);
+      return () => { if (lists.current.get(listId) === list) lists.current.delete(listId); };
+    },
+  }), []);
+  const rootsRef = useRef(visibleRoots);
+  useEffect(() => { rootsRef.current = visibleRoots; });
+  useEffect(() => registry.register("root", {
+    ids: () => rootsRef.current.map((n) => n.id),
+    apply: (ids) => setNodes((prev) => {
+      const byId = new Map(prev.map((n) => [n.id, n]));
+      return [...ids.map((id) => byId.get(id)).filter((n): n is Node => !!n), ...prev.filter((n) => !ids.includes(n.id))];
+    }),
+  }), [registry, setNodes]);
+
+  const handleDragEnd = async (result: DropResult) => {
+    const { source, destination } = result;
+    if (!destination || destination.droppableId !== source.droppableId || destination.index === source.index) return;
+    const list = lists.current.get(source.droppableId);
+    if (!list) return;
+    const next = moveInList(list.ids(), source.index, destination.index);
+    list.apply(next);
+    const res = await reorderNodes(projectId, next);
+    if (res?.error) {
+      toast({ kind: "error", message: res.error });
+      await refreshNodes();
+    }
+  };
+
+  return { registry, handleDragEnd };
+}
+
+function useBacklogData(projectId: string, initialNodes: Node[], showArchived: boolean, allNodes: Node[]) {
   const [nodes, setNodes] = useState<Node[]>(initialNodes);
   const [selectedNode, setSelectedNode] = useState<Node | null>(null);
+  const [isPanelOpen, setIsPanelOpen] = useState(false);
   const [prevInitialNodes, setPrevInitialNodes] = useState(initialNodes);
-  const [showArchived, setShowArchived] = useUrlState("archived", flagCodec);
+  const [syncStamp, setSyncStamp] = useState(0);
+  const [stampedFor, setStampedFor] = useState(initialNodes);
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const urlNodeId = searchParams.get("nodeId");
+  const [prevUrlNodeId, setPrevUrlNodeId] = useState<string | null>(null);
 
-  // Server data only describes the non-archived backlog; don't let a router refresh
-  // overwrite the archived list the user is currently looking at.
   if (initialNodes !== prevInitialNodes) {
     setPrevInitialNodes(initialNodes);
     if (!showArchived) setNodes(initialNodes);
   }
-
-  const [syncStamp, setSyncStamp] = useState(0);
-  // Expanded sub-trees fetch their own children, so they must be told when the server data changed under them
-  // (a teammate added a task to a story that is open here).
-  const [stampedFor, setStampedFor] = useState(initialNodes);
   if (stampedFor !== initialNodes) {
     setStampedFor(initialNodes);
     setSyncStamp((n) => n + 1);
   }
-  const [isPanelOpen, setIsPanelOpen] = useState(false);
-  const [showCompleted, setShowCompleted] = useUrlState("done", flagCodec);
-  const hideCompleted = !showCompleted;
-  const [search, setSearch] = useUrlState("q", stringCodec);
-  // "none" marks "every optional column turned off" (an empty list means "use the defaults").
-  const [colList, setColList] = useUrlState("cols", listCodec);
-  const defaultColumns = members.length > 1 ? ["status", "assignee", "sprintId"] : ["status", "sprintId", "startDate"];
-  const selectedColumns = ["title", ...(colList.length ? colList.filter((c) => c !== "none") : defaultColumns)];
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const [assigneeRaw, setAssigneeFilter] = useUrlState("assignee", ASSIGNEE_CODEC);
-  const assigneeFilter = assigneeRaw as AssigneeFilter;
-
-  const columnOptions = useMemo<ColumnOption[]>(() => {
-    const custom: ColumnOption[] = [];
-    const seen = new Set<string>();
-    for (const type of nodeTypes) {
-      for (const field of type.fields ?? []) {
-        if (seen.has(field.name)) continue;
-        seen.add(field.name);
-        custom.push({ id: field.name, label: field.name, group: type.name });
-      }
-    }
-    return [...STANDARD_COLUMNS, ...custom];
-  }, [nodeTypes]);
-
-  const childTypeIds = new Set(nodeTypes.flatMap((t) => t.allowedChildren?.map((ac) => ac.childNodeTypeId) || []));
-  const availableRootTypes = nodeTypes.some((t) => !childTypeIds.has(t.id))
-    ? nodeTypes.filter((t) => !childTypeIds.has(t.id))
-    : nodeTypes;
-
-  const urlNodeId = searchParams.get("nodeId");
-  const [prevUrlNodeId, setPrevUrlNodeId] = useState<string | null>(null);
-
   if (urlNodeId !== prevUrlNodeId) {
     setPrevUrlNodeId(urlNodeId);
-    if (urlNodeId && allNodes.length > 0) {
-      const node = allNodes.find((n) => n.id === urlNodeId);
-      if (node) {
-        setSelectedNode(node);
-        setIsPanelOpen(true);
-      }
+    const found = urlNodeId ? allNodes.find((n) => n.id === urlNodeId) : undefined;
+    if (found) {
+      setSelectedNode(found);
+      setIsPanelOpen(true);
     }
   }
 
@@ -115,8 +153,6 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
     router.refresh();
   };
 
-  // The initial list comes from the server, so skip the very first run.
-  // (unless the URL opened straight onto the archived list, which the server did not send)
   const hasLoadedOnce = useRef(showArchived);
   useEffect(() => {
     if (!hasLoadedOnce.current) {
@@ -129,39 +165,31 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
     });
   }, [showArchived, projectId]);
 
-  const handleCreateRoot = async (typeId: string, typeName: string) => {
-    if (isReadOnly) return;
-    try {
-      const newNode = await createNode(projectId, null, typeId, `New ${typeName}`);
-      const data = await getRootNodes(projectId, showArchived);
-      setNodes(data);
-      setSyncStamp(Date.now());
-      router.refresh();
-      setSelectedNode(newNode as unknown as Node);
-      setIsPanelOpen(true);
-    } catch (error) {
-      console.error("Failed to create item", error);
-      alert("Could not create that item.");
-    }
-  };
+  return { nodes, setNodes, selectedNode, setSelectedNode, isPanelOpen, setIsPanelOpen, syncStamp, setSyncStamp, refreshNodes, router };
+}
 
-  const handleColumnToggle = (colId: string) => {
-    const current = selectedColumns.filter((c) => c !== "title");
-    const next = current.includes(colId) ? current.filter((c) => c !== colId) : [...current, colId];
-    const customOrder = columnOptions.filter((o) => o.group).map((o) => o.id);
-    next.sort((a, b) => {
-      const ia = STANDARD_ORDER.indexOf(a), ib = STANDARD_ORDER.indexOf(b);
-      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-      return customOrder.indexOf(a) - customOrder.indexOf(b);
-    });
-    setColList(next.length ? next : ["none"]);
-  };
+export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, sprints, allNodes }: BacklogViewProps) {
+  const { isReadOnly, currentUserId, members } = useProject();
+  const { toast } = useToast();
+  const [showArchived, setShowArchived] = useUrlState("archived", flagCodec);
+  const [showCompleted, setShowCompleted] = useUrlState("done", flagCodec);
+  const [search, setSearch] = useUrlState("q", stringCodec);
+  const [colList, setColList] = useUrlState("cols", listCodec);
+  const [assigneeRaw, setAssigneeFilter] = useUrlState("assignee", ASSIGNEE_CODEC);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
 
-  const gridTemplate = ["minmax(0,1fr)", ...selectedColumns.filter((c) => c !== "title").map((c) => `minmax(90px, ${COLUMN_WIDTH[c] ?? "130px"})`)].join(" ");
+  const { nodes, setNodes, selectedNode, setSelectedNode, isPanelOpen, setIsPanelOpen, syncStamp, setSyncStamp, refreshNodes, router } =
+    useBacklogData(projectId, initialNodes, showArchived, allNodes);
+
+  const hideCompleted = !showCompleted;
+  const assigneeFilter = assigneeRaw as AssigneeFilter;
+  const defaultColumns = members.length > 1 ? ["status", "assignee", "sprintId"] : ["status", "sprintId", "startDate"];
+  const selectedColumns = ["title", ...(colList.length ? colList.filter((c) => c !== "none") : defaultColumns)];
+  const columnOptions = useMemo(() => buildColumnOptions(nodeTypes), [nodeTypes]);
+  const availableRootTypes = useMemo(() => getAvailableRootTypes(nodeTypes), [nodeTypes]);
   const typeById = useMemo(() => new Map(nodeTypes.map((t) => [t.id, t])), [nodeTypes]);
-
+  const visibleRoots = useMemo(() => nodes.filter((n) => !(hideCompleted && n.status === "DONE")), [nodes, hideCompleted]);
   const query = search.trim().toLowerCase();
-  // Search and the assignee filter switch the hierarchy to a flat list of matches.
   const filtering = !!query || assigneeFilter !== "all";
   const searchResults = useMemo(() => {
     if (!filtering) return [];
@@ -169,53 +197,40 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
       !!n.isArchived === showArchived &&
       (!hideCompleted || n.status !== "DONE") &&
       matchesAssignee(n.assigneeId, assigneeFilter, currentUserId) &&
-      (!query || n.title.toLowerCase().includes(query))
+      (!query || n.title.toLowerCase().includes(query)),
     );
   }, [allNodes, filtering, query, showArchived, hideCompleted, assigneeFilter, currentUserId]);
 
-  const openNode = (n: Node) => { setSelectedNode(n); setIsPanelOpen(true); };
+  const { registry, handleDragEnd } = useBacklogReorder({ visibleRoots, setNodes, projectId, toast, refreshNodes });
 
-  // ---- Bulk selection
-  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
-  const toggleSelect = (id: string) => setSelection((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  const openNode = (n: Node) => { setSelectedNode(n); setIsPanelOpen(true); };
+  const toggleSelect = (id: string) => setSelection((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
   const clearSelection = () => setSelection(new Set());
 
-  // ---- Drag to reorder: every sibling list registers how to read and apply its order.
-  const lists = useRef(new Map<string, ReorderList>());
-  const registry = useMemo(() => ({
-    register: (listId: string, list: ReorderList) => {
-      lists.current.set(listId, list);
-      return () => { if (lists.current.get(listId) === list) lists.current.delete(listId); };
-    },
-  }), []);
-  const visibleRoots = useMemo(() => nodes.filter((n) => !(hideCompleted && n.status === "DONE")), [nodes, hideCompleted]);
-  const rootsRef = useRef(visibleRoots);
-  useEffect(() => { rootsRef.current = visibleRoots; });
-  useEffect(() => registry.register("root", {
-    ids: () => rootsRef.current.map((n) => n.id),
-    apply: (ids) => setNodes((prev) => {
-      const byId = new Map(prev.map((n) => [n.id, n]));
-      return [...ids.map((id) => byId.get(id)).filter((n): n is Node => !!n), ...prev.filter((n) => !ids.includes(n.id))];
-    }),
-  }), [registry]);
-
-  const handleDragEnd = async (result: DropResult) => {
-    const { source, destination } = result;
-    if (!destination || destination.droppableId !== source.droppableId || destination.index === source.index) return;
-    const list = lists.current.get(source.droppableId);
-    if (!list) return;
-    const next = moveInList(list.ids(), source.index, destination.index);
-    list.apply(next);
-    const res = await reorderNodes(projectId, next);
-    if (res?.error) { alert(res.error); await refreshNodes(); }
+  const handleCreateRoot = async (typeId: string, typeName: string) => {
+    if (isReadOnly) return;
+    try {
+      const newNode = await createNode(projectId, null, typeId, `New ${typeName}`);
+      setNodes(await getRootNodes(projectId, showArchived));
+      setSyncStamp(Date.now());
+      router.refresh();
+      openNode(newNode as unknown as Node);
+    } catch (error) {
+      console.error("Failed to create item", error);
+      toast({ kind: "error", message: "Could not create that item." });
+    }
   };
 
+  const gridTemplate = ["minmax(0,1fr)", ...selectedColumns.filter((c) => c !== "title").map((c) => `minmax(90px, ${COLUMN_WIDTH[c] ?? "130px"})`)].join(" ");
   const columnLabel = (id: string) => columnOptions.find((o) => o.id === id)?.label ?? id;
 
   return (
     <div>
       <PageHeader title="Backlog" description="Everything planned in this project, grouped by hierarchy." />
-
       <div className="mb-3">
         <BacklogToolbar
           availableRootTypes={availableRootTypes}
@@ -230,7 +245,7 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
           onSearchChange={setSearch}
           columnOptions={columnOptions}
           selectedColumns={selectedColumns}
-          onToggleColumn={handleColumnToggle}
+          onToggleColumn={(colId) => setColList(nextColumnList(selectedColumns, colId, columnOptions))}
           assigneeFilter={assigneeFilter}
           onAssigneeFilterChange={setAssigneeFilter}
         />
@@ -243,77 +258,42 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
               <div className="pl-8">Title</div>
               {selectedColumns.filter((c) => c !== "title").map((col) => <div key={col}>{columnLabel(col)}</div>)}
             </div>
-
             {filtering ? (
-              searchResults.length > 0 ? (
-                searchResults.map((n) => (
-                  <BacklogNodeRow
-                    key={n.id}
-                    projectId={projectId}
-                    node={n}
-                    nodeType={typeById.get(n.nodeTypeId) ?? n.type}
-                    depth={0}
-                    isOpen={false}
-                    isSelected={selectedNode?.id === n.id}
-                    isLoadingChildren={false}
-                    hasChildren={false}
-                    isHovered={false}
-                    onToggle={() => {}}
-                    onSelect={() => openNode(n)}
-                    progress={n.status === "DONE" ? 100 : 0}
-                    selectedColumns={selectedColumns}
-                    sprints={sprints}
-                    isReadOnly={isReadOnly}
-                    onNodeUpdated={refreshNodes}
-                    checked={selection.has(n.id)}
-                    anySelected={selection.size > 0}
-                    onToggleChecked={isReadOnly ? undefined : () => toggleSelect(n.id)}
-                  />
-                ))
-              ) : (
-                <EmptyState icon={<SearchX size={22} />} title={query ? `No items match “${search.trim()}”` : "Nothing matches this filter"} hint="Try a different filter, or show completed items." />
-              )
+              <BacklogSearchResults
+                projectId={projectId}
+                results={searchResults}
+                query={query}
+                search={search}
+                typeById={typeById}
+                selectedNodeId={selectedNode?.id ?? null}
+                selectedColumns={selectedColumns}
+                sprints={sprints}
+                isReadOnly={isReadOnly}
+                selection={selection}
+                onOpenNode={openNode}
+                onNodeUpdated={refreshNodes}
+                onToggleSelect={toggleSelect}
+              />
             ) : (
-              <>
-                <ReorderContext.Provider value={registry}>
-                <DragDropContext onDragEnd={handleDragEnd}>
-                <Droppable droppableId="root" type="list:root">
-                  {(dropProvided) => (
-                  <div ref={dropProvided.innerRef} {...dropProvided.droppableProps}>
-                {visibleRoots.map((node, i) => (
-                  <BacklogTree
-                    key={node.id}
-                    index={i}
-                    selection={selection}
-                    onToggleSelect={isReadOnly ? undefined : toggleSelect}
-                    projectId={projectId}
-                    node={node}
-                    nodeTypes={nodeTypes}
-                    onSelect={openNode}
-                    selectedNodeId={selectedNode?.id || null}
-                    hideCompleted={hideCompleted}
-                    isReadOnly={isReadOnly}
-                    selectedColumns={selectedColumns}
-                    sprints={sprints}
-                    showArchived={showArchived}
-                    onNodeUpdated={refreshNodes}
-                    syncStamp={syncStamp}
-                  />
-                ))}
-                {dropProvided.placeholder}
-                  </div>
-                  )}
-                </Droppable>
-                </DragDropContext>
-                </ReorderContext.Provider>
-                {nodes.length === 0 && (
-                  <EmptyState
-                    icon={<Inbox size={22} />}
-                    title={showArchived ? "Nothing archived" : "Your backlog is empty"}
-                    hint={showArchived ? "Archived items show up here." : isReadOnly ? "" : "Create your first item with “New item” above."}
-                  />
-                )}
-              </>
+              <BacklogHierarchyList
+                projectId={projectId}
+                registry={registry}
+                onDragEnd={handleDragEnd}
+                visibleRoots={visibleRoots}
+                totalNodesCount={nodes.length}
+                selection={selection}
+                onToggleSelect={isReadOnly ? undefined : toggleSelect}
+                nodeTypes={nodeTypes}
+                onSelect={openNode}
+                selectedNodeId={selectedNode?.id || null}
+                hideCompleted={hideCompleted}
+                isReadOnly={isReadOnly}
+                selectedColumns={selectedColumns}
+                sprints={sprints}
+                showArchived={showArchived}
+                onNodeUpdated={refreshNodes}
+                syncStamp={syncStamp}
+              />
             )}
           </div>
         </div>
@@ -338,6 +318,123 @@ export function BacklogView({ projectId, rootNodes: initialNodes, nodeTypes, spr
         </AnimatePresence>
       </div>
     </div>
+  );
+}
+
+function BacklogSearchResults(props: Readonly<{
+  projectId: string;
+  results: Node[];
+  query: string;
+  search: string;
+  typeById: Map<string, NodeType>;
+  selectedNodeId: string | null;
+  selectedColumns: string[];
+  sprints: Sprint[];
+  isReadOnly: boolean;
+  selection: ReadonlySet<string>;
+  onOpenNode: (n: Node) => void;
+  onNodeUpdated: () => void;
+  onToggleSelect: (id: string) => void;
+}>) {
+  if (props.results.length === 0) {
+    return (
+      <EmptyState
+        icon={<SearchX size={22} />}
+        title={props.query ? `No items match “${props.search.trim()}”` : "Nothing matches this filter"}
+        hint="Try a different filter, or show completed items."
+      />
+    );
+  }
+  return (
+    <>
+      {props.results.map((n) => (
+        <BacklogNodeRow
+          key={n.id}
+          projectId={props.projectId}
+          node={n}
+          nodeType={props.typeById.get(n.nodeTypeId) ?? n.type}
+          depth={0}
+          isOpen={false}
+          isSelected={props.selectedNodeId === n.id}
+          isLoadingChildren={false}
+          hasChildren={false}
+          isHovered={false}
+          onToggle={() => {}}
+          onSelect={() => props.onOpenNode(n)}
+          progress={n.status === "DONE" ? 100 : 0}
+          selectedColumns={props.selectedColumns}
+          sprints={props.sprints}
+          isReadOnly={props.isReadOnly}
+          onNodeUpdated={props.onNodeUpdated}
+          checked={props.selection.has(n.id)}
+          anySelected={props.selection.size > 0}
+          onToggleChecked={props.isReadOnly ? undefined : () => props.onToggleSelect(n.id)}
+        />
+      ))}
+    </>
+  );
+}
+
+function BacklogHierarchyList(props: Readonly<{
+  projectId: string;
+  registry: { register: (listId: string, list: ReorderList) => () => void };
+  onDragEnd: (result: DropResult) => void;
+  visibleRoots: Node[];
+  totalNodesCount: number;
+  selection: ReadonlySet<string>;
+  onToggleSelect?: (id: string) => void;
+  nodeTypes: NodeType[];
+  onSelect: (n: Node) => void;
+  selectedNodeId: string | null;
+  hideCompleted: boolean;
+  isReadOnly: boolean;
+  selectedColumns: string[];
+  sprints: Sprint[];
+  showArchived: boolean;
+  onNodeUpdated: () => void;
+  syncStamp: number;
+}>) {
+  return (
+    <>
+      <ReorderContext.Provider value={props.registry}>
+        <DragDropContext onDragEnd={props.onDragEnd}>
+          <Droppable droppableId="root" type="list:root">
+            {(dropProvided) => (
+              <div ref={dropProvided.innerRef} {...dropProvided.droppableProps}>
+                {props.visibleRoots.map((node, i) => (
+                  <BacklogTree
+                    key={node.id}
+                    index={i}
+                    selection={props.selection}
+                    onToggleSelect={props.onToggleSelect}
+                    projectId={props.projectId}
+                    node={node}
+                    nodeTypes={props.nodeTypes}
+                    onSelect={props.onSelect}
+                    selectedNodeId={props.selectedNodeId}
+                    hideCompleted={props.hideCompleted}
+                    isReadOnly={props.isReadOnly}
+                    selectedColumns={props.selectedColumns}
+                    sprints={props.sprints}
+                    showArchived={props.showArchived}
+                    onNodeUpdated={props.onNodeUpdated}
+                    syncStamp={props.syncStamp}
+                  />
+                ))}
+                {dropProvided.placeholder}
+              </div>
+            )}
+          </Droppable>
+        </DragDropContext>
+      </ReorderContext.Provider>
+      {props.totalNodesCount === 0 && (
+        <EmptyState
+          icon={<Inbox size={22} />}
+          title={props.showArchived ? "Nothing archived" : "Your backlog is empty"}
+          hint={props.showArchived ? "Archived items show up here." : props.isReadOnly ? "" : "Create your first item with “New item” above."}
+        />
+      )}
+    </>
   );
 }
 

@@ -10,6 +10,7 @@ import {
   buildStorageKey,
   contentDispositionFilename,
   deleteAttachmentFile,
+  deleteProjectAttachmentsDir,
   detectMimeFromBytes,
   isAttachmentKind,
   isImageMime,
@@ -164,6 +165,53 @@ test("saveAttachmentFile, readAttachmentFile, and deleteAttachmentFile round-tri
     await deleteAttachmentFile(storageKey, tempRoot);
 
     await assert.rejects(() => readAttachmentFile(storageKey, tempRoot));
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("deleteProjectAttachmentsDir removes project files, ignores missing dirs, and blocks traversal", async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "qp-proj-dir-test-"));
+  try {
+    const key1 = await saveAttachmentFile("proj_del", PNG_BYTES, "png", tempRoot);
+    const key2 = await saveAttachmentFile("proj_del", PDF_BYTES, "pdf", tempRoot);
+    const siblingKey = await saveAttachmentFile("proj_keep", JPEG_BYTES, "jpg", tempRoot);
+
+    await deleteProjectAttachmentsDir("proj_del", tempRoot);
+
+    await assert.rejects(() => readAttachmentFile(key1, tempRoot));
+    await assert.rejects(() => readAttachmentFile(key2, tempRoot));
+    await assert.rejects(() => fs.stat(path.join(tempRoot, "proj_del")));
+
+    // Sibling project directory remains intact
+    const siblingBytes = await readAttachmentFile(siblingKey, tempRoot);
+    assert.deepEqual(new Uint8Array(siblingBytes), JPEG_BYTES);
+
+    // Deleting a non-existent project directory succeeds silently
+    await deleteProjectAttachmentsDir("proj_missing", tempRoot);
+
+    // Rejects invalid or traversal project IDs without affecting existing files
+    const maliciousIds = [
+      "",
+      ".",
+      "..",
+      "../escape",
+      "proj_keep/..",
+      "proj_keep\\nested",
+      "/etc/passwd",
+      "proj\0evil",
+      "a".repeat(65),
+    ];
+    for (const badId of maliciousIds) {
+      await assert.rejects(
+        () => deleteProjectAttachmentsDir(badId, tempRoot),
+        AttachmentValidationError,
+        `Should reject projectId: ${badId}`
+      );
+    }
+
+    const stillThere = await readAttachmentFile(siblingKey, tempRoot);
+    assert.deepEqual(new Uint8Array(stillThere), JPEG_BYTES);
   } finally {
     await fs.rm(tempRoot, { recursive: true, force: true });
   }

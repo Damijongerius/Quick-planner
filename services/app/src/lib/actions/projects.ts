@@ -10,6 +10,7 @@ import { logHistoryEvent, requireUserId, requireProjectAccess, getProjectAccess,
 import { Project } from "@/lib/types";
 import { applyBlueprint, runImport } from "./importCore";
 import { builtInTemplate, type TemplateConfig } from "@/lib/importer/templates";
+import { deleteProjectAttachmentsDir } from "@/lib/storage/attachments";
 
 export async function getProjects(): Promise<Project[]> {
   const userId = await currentUserId();
@@ -93,6 +94,9 @@ export async function createProject(name: string, template: boolean | string = f
 export async function deleteProject(id: string) {
   await requireProjectAccess(id, { mode: "owner" });
   await prisma.project.delete({ where: { id } });
+  await deleteProjectAttachmentsDir(id).catch((err) => {
+    console.error("Failed to remove project uploads directory:", err);
+  });
   revalidatePath("/projects");
 }
 

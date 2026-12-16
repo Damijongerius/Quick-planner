@@ -8,6 +8,7 @@ import { WEBHOOK_EVENTS } from "@/lib/webhooks/events";
 import { useProject } from "./ProjectContext";
 import { PageHeader } from "./PageHeader";
 import { McpSetupCard } from "./integrations/McpSetupCard";
+import { CalendarFeedCard } from "./integrations/CalendarFeedCard";
 import { ObsidianVaultSettings } from "./obsidian/ObsidianVaultSettings";
 import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
@@ -82,6 +83,8 @@ export function WebhooksManager({ projectId, webhooks, baseUrl, obsidianVault = 
       <McpSetupCard baseUrl={baseUrl} projectId={projectId} />
 
       <ObsidianVaultSettings projectId={projectId} initialVault={obsidianVault} baseUrl={baseUrl} isOwner={isOwner} />
+
+      <CalendarFeedCard baseUrl={baseUrl} projectId={projectId} />
 
       <Section title="REST API" hint="Read and change this project from scripts, spreadsheets or other apps. Create a personal token on your Account page.">
         <pre className="overflow-x-auto rounded-md bg-hover p-3 text-xs"><code>{`curl -H "Authorization: Bearer qp_…" \\\n  ${baseUrl}/api/v1/projects/${projectId}/items?status=TODO`}</code></pre>

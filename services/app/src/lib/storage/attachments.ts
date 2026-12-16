@@ -229,6 +229,22 @@ export async function deleteAttachmentFile(
   }
 }
 
+export async function deleteProjectAttachmentsDir(
+  projectId: string,
+  rootDir: string = getUploadsRoot()
+): Promise<void> {
+  if (!projectId || projectId.includes("\0") || !SAFE_PROJECT_ID_RE.test(projectId)) {
+    throw new AttachmentValidationError("Invalid project identifier");
+  }
+  const resolvedRoot = path.resolve(/*turbopackIgnore: true*/ rootDir);
+  const targetDir = path.resolve(/*turbopackIgnore: true*/ resolvedRoot, projectId);
+  const rel = path.relative(resolvedRoot, targetDir);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new AttachmentValidationError("Project directory escapes uploads directory");
+  }
+  await fs.rm(targetDir, { recursive: true, force: true });
+}
+
 export function contentDispositionFilename(filename: string): string {
   const asciiSafe = filename
     .replace(/[\r\n"\\]/g, "_")

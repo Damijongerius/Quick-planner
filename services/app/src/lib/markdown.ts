@@ -125,6 +125,38 @@ export function classifyAttachmentHref(url: string | undefined): "pdf" | "attach
   return null;
 }
 
+export interface ChecklistProgress {
+  done: number;
+  total: number;
+}
+
+/**
+ * Counts GFM task list checkboxes (`- [ ]`, `* [ ]`, `+ [ ]`, `1. [ ]`, and `[x]`/`[X]`)
+ * in `markdown`, ignoring anything inside fenced code blocks (``` or ~~~).
+ */
+export function countMarkdownChecklists(markdown: string | null | undefined): ChecklistProgress {
+  if (!markdown) return { done: 0, total: 0 };
+
+  const lines = markdown.split("\n");
+  let fence: FenceState | null = null;
+  let done = 0;
+  let total = 0;
+
+  for (const line of lines) {
+    const state = updateFenceState(line, fence);
+    fence = state.fence;
+    if (state.isFenceLine || fence) continue;
+
+    const match = TASK_LINE_RE.exec(line);
+    if (!match) continue;
+
+    total++;
+    if (match[2] !== " ") done++;
+  }
+
+  return { done, total };
+}
+
 /**
  * Toggles the 0-based Nth GFM task list checkbox (`- [ ]` / `- [x]`) in `markdown`,
  * ignoring anything inside fenced code blocks (``` or ~~~).

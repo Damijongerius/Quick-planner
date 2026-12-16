@@ -146,7 +146,8 @@ PYEOF
 `;
 }
 
-function smokeCheckScript() {
+function smokeCheckScript(tag) {
+  const safeTag = validateSafeToken(tag, "tag");
   return `
 set -e
 for i in $(seq 1 30); do
@@ -160,6 +161,10 @@ done
 mcp_code=$(curl -sS -o /dev/null -w "%{http_code}" -X POST http://127.0.0.1:4000/api/mcp || true)
 echo "POST /api/mcp (unauth) => HTTP $mcp_code"
 test "$mcp_code" = "401"
+# Keep current image + 1 previous rollback tag; prune older local tags to protect SD card space.
+docker images "127.0.0.1:5000/planner/app" --format "{{.Repository}}:{{.Tag}}" | grep -v ":${safeTag}$" | tail -n +2 | xargs -r docker rmi 2>/dev/null || true
+docker image prune -f >/dev/null 2>&1 || true
+docker images "127.0.0.1:5000/planner/app:${safeTag}" --format "Image size: {{.Size}}"
 df -h / /mnt/serverlister | tail -n 2
 `;
 }
@@ -172,7 +177,7 @@ async function main() {
   }
   await runRemoteBash(opts, buildRemoteImageScript(opts));
   await runRemoteBash(opts, redeployPantheonScript(opts));
-  await runRemoteBash(opts, smokeCheckScript());
+  await runRemoteBash(opts, smokeCheckScript(opts.tag));
   console.log(`Deploy complete (tag ${opts.tag}).`);
 }
 

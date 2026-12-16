@@ -6,6 +6,7 @@ import { createNode } from "@/lib/actions";
 import { Button } from "./ui/Button";
 import { Select } from "./ui/Select";
 import { Input } from "./ui/Input";
+import { useToast } from "./ui/Toast";
 import { Node, NodeType } from "@/lib/types";
 
 interface BacklogChildCreationProps {
@@ -32,6 +33,7 @@ export function BacklogChildCreation({
   const [newNodeTitle, setNewNodeTitle] = useState("");
   const [selectedType, setSelectedType] = useState<NodeType | null>(startOpen && allowedChildren.length === 1 ? allowedChildren[0] : null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { toast } = useToast();
 
   const handleStartCreating = () => {
     setIsCreating(true);
@@ -53,7 +55,7 @@ export function BacklogChildCreation({
       onChildCreated(newNode as unknown as Node);
     } catch (error) {
       console.error("Failed to create node", error);
-      alert("Could not create that item. Check that this type is allowed under its parent.");
+      toast({ kind: "error", message: "Could not create that item. Check that this type is allowed under its parent." });
     } finally {
       setIsSubmitting(false);
     }
@@ -98,6 +100,7 @@ export function BacklogChildCreation({
   return (
     <div className="border-b border-border py-1" style={{ paddingLeft: indent + 32 }}>
       <button
+        type="button"
         onClick={handleStartCreating}
         className="flex h-7 items-center gap-1.5 rounded-md px-2 text-sm text-muted transition-colors hover:bg-hover hover:text-fg"
       >

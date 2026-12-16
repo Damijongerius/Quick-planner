@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "createdAt": "2026-12-16T21:29:05.615Z",
-  "count": 163,
+  "createdAt": "2026-12-16T21:47:50.843Z",
+  "count": 132,
   "entries": [
     {
       "ruleId": "crownforge-code-duplicate-logic",
@@ -94,82 +94,16 @@
       "snippetHash": "3ee301544aa5"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/backlog/BulkBar.tsx",
-      "line": 49,
-      "snippetHash": "28e065c2a9f6"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/backlog/BulkBar.tsx",
-      "line": 99,
-      "snippetHash": "7e442b58ea6b"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/backlog/BulkBar.tsx",
-      "line": 102,
-      "snippetHash": "cd25a2759cbc"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/backlog/BulkBar.tsx",
-      "line": 103,
-      "snippetHash": "ced571301777"
-    },
-    {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/backlog/BulkBar.tsx",
-      "line": 23,
+      "line": 24,
       "snippetHash": "2c81efda9599"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogChildCreation.tsx",
-      "line": 56,
-      "snippetHash": "0cf81f7ad3d7"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/BacklogChildCreation.tsx",
-      "line": 100,
-      "snippetHash": "3ee301544aa5"
-    },
-    {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/BacklogChildCreation.tsx",
-      "line": 22,
+      "line": 23,
       "snippetHash": "77ecaa66aff0"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 60,
-      "snippetHash": "70d452fe6512"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 204,
-      "snippetHash": "197c319d1f2b"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 230,
-      "snippetHash": "07fa4b0136d4"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 106,
-      "snippetHash": "3ee301544aa5"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 158,
-      "snippetHash": "3ee301544aa5"
     },
     {
       "ruleId": "crownforge-react-clickable-div-missing-a11y",
@@ -186,7 +120,7 @@
     {
       "ruleId": "crownforge-react-clickable-div-missing-a11y",
       "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 170,
+      "line": 172,
       "snippetHash": "fd625fe22e88"
     },
     {
@@ -198,7 +132,7 @@
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/BacklogNodeRow.tsx",
-      "line": 178,
+      "line": 180,
       "snippetHash": "ac1eb45e6ea3"
     },
     {
@@ -220,33 +154,21 @@
       "snippetHash": "92fdb8a5400a"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogView.tsx",
-      "line": 144,
-      "snippetHash": "ea0e7f5ea3fa"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/BacklogView.tsx",
-      "line": 210,
-      "snippetHash": "c77206e9320f"
-    },
-    {
       "ruleId": "crownforge-react-non-functional-state-toggle",
       "file": "services/app/src/components/BacklogView.tsx",
-      "line": 224,
+      "line": 239,
       "snippetHash": "217d6ff2418d"
     },
     {
       "ruleId": "crownforge-react-non-functional-state-toggle",
       "file": "services/app/src/components/BacklogView.tsx",
-      "line": 226,
+      "line": 241,
       "snippetHash": "bda76880cafb"
     },
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/BacklogView.tsx",
-      "line": 44,
+      "line": 171,
       "snippetHash": "ea66f9fa3a90"
     },
     {
@@ -254,18 +176,6 @@
       "file": "services/app/src/components/blueprint/AddFieldDefinitionForm.tsx",
       "line": 35,
       "snippetHash": "6385fe36905f"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/blueprint/FieldDefinitionItem.tsx",
-      "line": 45,
-      "snippetHash": "c8462e960a4f"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/blueprint/FieldDefinitionItem.tsx",
-      "line": 44,
-      "snippetHash": "3ee301544aa5"
     },
     {
       "ruleId": "crownforge-react-button-missing-type",
@@ -330,20 +240,8 @@
     {
       "ruleId": "crownforge-code-duplicate-logic",
       "file": "services/app/src/components/CommandPalette.tsx",
-      "line": 33,
+      "line": 35,
       "snippetHash": "a6e330b0bcac"
-    },
-    {
-      "ruleId": "react-hooks-set-state-in-effect",
-      "file": "services/app/src/components/CommandPalette.tsx",
-      "line": 80,
-      "snippetHash": "edc261abc0f3"
-    },
-    {
-      "ruleId": "react-hooks-set-state-in-effect",
-      "file": "services/app/src/components/CommandPalette.tsx",
-      "line": 508,
-      "snippetHash": "667e622f9aed"
     },
     {
       "ruleId": "crownforge-react-button-missing-type",
@@ -352,51 +250,21 @@
       "snippetHash": "92f256c113c1"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 95,
-      "snippetHash": "7bda7eb5d706"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 107,
-      "snippetHash": "38e274c9ce2e"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 119,
-      "snippetHash": "194d64af106f"
-    },
-    {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 122,
-      "snippetHash": "38e274c9ce2e"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 161,
-      "snippetHash": "208e2d5b218b"
-    },
-    {
       "ruleId": "crownforge-react-clickable-div-missing-a11y",
       "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 136,
+      "line": 143,
       "snippetHash": "bf8265025765"
     },
     {
       "ruleId": "crownforge-react-clickable-div-missing-a11y",
       "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 137,
+      "line": 144,
       "snippetHash": "d0d5392cf2a7"
     },
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/EcosystemSidePanel.tsx",
-      "line": 31,
+      "line": 33,
       "snippetHash": "0c271495c44e"
     },
     {
@@ -431,12 +299,6 @@
     },
     {
       "ruleId": "forgelint-complex-method",
-      "file": "services/app/src/components/importer/ImportWizard.tsx",
-      "line": 35,
-      "snippetHash": "a26f46ea5df1"
-    },
-    {
-      "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/InviteCard.tsx",
       "line": 13,
       "snippetHash": "9c486455cb99"
@@ -448,36 +310,6 @@
       "snippetHash": "89210607d9f9"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 296,
-      "snippetHash": "38e274c9ce2e"
-    },
-    {
-      "ruleId": "crownforge-react-button-missing-type",
-      "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 135,
-      "snippetHash": "3ee301544aa5"
-    },
-    {
-      "ruleId": "crownforge-ts-non-null-assertion",
-      "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 237,
-      "snippetHash": "b4570d96d7e3"
-    },
-    {
-      "ruleId": "crownforge-ts-non-null-assertion",
-      "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 243,
-      "snippetHash": "4ea8e7846c17"
-    },
-    {
-      "ruleId": "crownforge-ts-non-null-assertion",
-      "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 255,
-      "snippetHash": "1d3fd9161f5a"
-    },
-    {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/KanbanBoard.tsx",
       "line": 17,
@@ -486,7 +318,7 @@
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/KanbanBoard.tsx",
-      "line": 231,
+      "line": 232,
       "snippetHash": "aa09564e555c"
     },
     {
@@ -706,15 +538,9 @@
       "snippetHash": "bb4246dfb06f"
     },
     {
-      "ruleId": "crownforge-react-browser-dialog",
-      "file": "services/app/src/components/timeline/MilestoneRow.tsx",
-      "line": 93,
-      "snippetHash": "be0d282e6bc6"
-    },
-    {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/timeline/MilestoneRow.tsx",
-      "line": 52,
+      "line": 53,
       "snippetHash": "5528f41d0d95"
     },
     {
@@ -780,20 +606,8 @@
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/components/WebhooksManager.tsx",
-      "line": 30,
+      "line": 31,
       "snippetHash": "c1079b1e540c"
-    },
-    {
-      "ruleId": "forgelint-complex-method",
-      "file": "services/app/src/lib/actions/bulk.ts",
-      "line": 59,
-      "snippetHash": "ecd5b030ff90"
-    },
-    {
-      "ruleId": "forgelint-complex-method",
-      "file": "services/app/src/lib/actions/bulk.ts",
-      "line": 65,
-      "snippetHash": "6a48021f6cff"
     },
     {
       "ruleId": "crownforge-ts-non-null-assertion",
@@ -858,7 +672,7 @@
     {
       "ruleId": "forgelint-complex-method",
       "file": "services/app/src/lib/actions/projects.ts",
-      "line": 143,
+      "line": 147,
       "snippetHash": "b6844b5609d2"
     },
     {

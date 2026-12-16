@@ -133,6 +133,7 @@ export function KanbanBoard({
               {rows.map((rowNode) => (
                 <section key={rowNode.id} aria-label={rowNode.title}>
                   <button
+                    type="button"
                     onClick={() => onNodeClick(rowNode.id)}
                     className="mb-2 flex w-full items-center gap-2 rounded-md px-1 py-1 text-left transition-colors hover:bg-hover"
                   >
@@ -225,22 +226,22 @@ interface DragEndParams {
   allNodes: Node[];
   isLayered: boolean;
   onRefresh: () => void;
-  toast: (input: { message: string; action?: { label: string; onClick: () => void | Promise<void> } }) => void;
+  toast: ReturnType<typeof useToast>["toast"];
 }
 
 async function handleDragEnd(result: DropResult, params: DragEndParams) {
   const { projectId, rows, nodes, setNodes, initialNodes, allNodes, isLayered, onRefresh, toast } = params;
   const { destination, source, draggableId } = result;
 
-  if (isInvalidDrop(destination, source)) return;
+  if (!destination || isInvalidDrop(destination, source)) return;
 
-  let destStatus = destination!.droppableId;
+  let destStatus = destination.droppableId;
   let destParentId: string | null = null;
   let sourceStatus = source.droppableId;
   let sourceParentId: string | null = null;
 
   if (isLayered) {
-    const [dStatus, dParent] = destination!.droppableId.split(':');
+    const [dStatus, dParent] = destination.droppableId.split(':');
     destStatus = dStatus;
     destParentId = dParent === 'unparented' ? null : dParent;
 
@@ -252,7 +253,7 @@ async function handleDragEnd(result: DropResult, params: DragEndParams) {
   // The destination column's new order (the dropped card at the dropped index).
   const destLane = isLayered ? (destParentId ?? "unparented") : "all";
   const destCurrent = nodes.filter((t) => t.status === destStatus && laneMatches(t, destLane, rows)).sort(byRank).map((t) => t.id);
-  const newOrder = placeInList(destCurrent, draggableId, destination!.index);
+  const newOrder = placeInList(destCurrent, draggableId, destination.index);
   const positions = assignPositions(newOrder, Math.min(0, ...nodes.filter((t) => newOrder.includes(t.id)).map((t) => t.position ?? 0)));
 
   // Optimistic local state update
@@ -293,7 +294,7 @@ async function handleDragEnd(result: DropResult, params: DragEndParams) {
       const { updateNodeParent } = await import("@/lib/actions");
       const result = await updateNodeParent(projectId, draggableId, destParentId);
       if (result?.error) {
-        alert(result.error);
+        toast({ kind: "error", message: result.error });
         setNodes(initialNodes);
       }
     }

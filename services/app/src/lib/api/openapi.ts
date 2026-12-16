@@ -86,6 +86,13 @@ export function openApiDocument(baseUrl: string) {
           responses: { 200: { description: "Binary file stream" }, 404: errorResponse },
         },
       },
+      "/projects/{projectId}/calendar.ics": {
+        get: {
+          summary: "Subscribable iCalendar (.ics) feed of items, sprints, and milestones",
+          parameters: [projectId, { name: "token", in: "query", schema: { type: "string" }, description: "Optional read-only qp_… API token for calendar apps" }],
+          responses: { 200: { description: "text/calendar RFC 5545 feed" }, 401: errorResponse, 404: errorResponse },
+        },
+      },
     },
     "x-mcp": {
       description: "Connect external AI assistants (Claude Desktop, Cursor, Antigravity, etc.) via Streamable HTTP MCP at POST /api/mcp using the same Bearer qp_… personal API token.",

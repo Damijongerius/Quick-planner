@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   applyFormat,
   classifyAttachmentHref,
+  countMarkdownChecklists,
   insertAtRange,
   isMentionHref,
   isSupportedInlineFile,
@@ -112,6 +113,53 @@ test("toggleTaskCheckbox leaves markdown unchanged for out-of-range or invalid i
   assert.equal(toggleTaskCheckbox(md, -1), md);
   assert.equal(toggleTaskCheckbox(md, 1), md);
   assert.equal(toggleTaskCheckbox(md, 1.5), md);
+});
+
+test("countMarkdownChecklists returns zeros for empty, null, undefined, or non-checklist markdown", () => {
+  assert.deepEqual(countMarkdownChecklists(null), { done: 0, total: 0 });
+  assert.deepEqual(countMarkdownChecklists(undefined), { done: 0, total: 0 });
+  assert.deepEqual(countMarkdownChecklists(""), { done: 0, total: 0 });
+  assert.deepEqual(
+    countMarkdownChecklists("# Heading\n- Regular bullet\n1. Ordered item\n- [a] Invalid\n[ ] No bullet\n- [x]nospace"),
+    { done: 0, total: 0 },
+  );
+});
+
+test("countMarkdownChecklists counts all GFM list markers, nesting, uppercase X, and CRLF endings", () => {
+  const md = [
+    "- [ ] Open dash",
+    "  * [x] Nested star done",
+    "+ [X] Plus uppercase done",
+    "1. [ ] Ordered dot open",
+    "2) [x] Ordered paren done",
+    "- [ ]",
+  ].join("\r\n");
+
+  assert.deepEqual(countMarkdownChecklists(md), { done: 3, total: 6 });
+
+  const allDone = "- [x] A\n* [X] B\n1. [x] C";
+  assert.deepEqual(countMarkdownChecklists(allDone), { done: 3, total: 3 });
+});
+
+test("countMarkdownChecklists ignores checkboxes inside backtick and tilde fenced code blocks", () => {
+  const md = [
+    "- [x] Real done 1",
+    "```markdown",
+    "- [ ] Ignored in backtick fence",
+    "- [x] Also ignored",
+    "```",
+    "````",
+    "```",
+    "- [x] Still inside 4-backtick fence",
+    "````",
+    "~~~",
+    "* [ ] Ignored in tilde fence",
+    "+ [X] Ignored too",
+    "~~~",
+    "1. [ ] Real open 2",
+  ].join("\n");
+
+  assert.deepEqual(countMarkdownChecklists(md), { done: 1, total: 2 });
 });
 
 test("applyFormat wraps and unwraps bold and italic", () => {

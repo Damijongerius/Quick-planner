@@ -57,7 +57,7 @@ export function BacklogNodeRow({
     const next = value.trim();
     if (!next || next === node.title) return;
     const result = await updateNode(projectId, node.id, { title: next });
-    if (result?.error) alert(result.error);
+    if (result?.error) toast({ kind: "error", message: result.error });
     onNodeUpdated?.();
   };
   const columns = (selectedColumns ?? []).filter((c) => c !== "title");
@@ -104,6 +104,7 @@ export function BacklogNodeRow({
         title={isReadOnly ? undefined : "Double-click to rename"}
       >
         <button
+          type="button"
           onClick={(e) => { e.stopPropagation(); onToggle(e); }}
           onDoubleClick={(e) => e.stopPropagation()}
           className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-faint transition-all hover:bg-active hover:text-fg ${hasChildren ? "" : "invisible"}`}
@@ -156,6 +157,7 @@ export function BacklogNodeRow({
         )}
         {onAddChild && !editing && (
           <button
+            type="button"
             onClick={(e) => { e.stopPropagation(); onAddChild(); }}
             aria-label={`Add child item to ${node.title}`}
             title="Add child item"
@@ -201,7 +203,7 @@ function renderCell(
             });
           } catch (error) {
             console.error("Failed to update status", error);
-            alert("Could not change the status.");
+            toast?.({ kind: "error", message: "Could not change the status." });
           }
           onNodeUpdated?.();
         }}
@@ -227,7 +229,7 @@ function renderCell(
             await assignNodeToSprint(projectId, node.id, val === "none" ? null : val);
           } catch (error) {
             console.error("Failed to assign sprint", error);
-            alert("Could not move the item to that sprint.");
+            toast?.({ kind: "error", message: "Could not move the item to that sprint." });
           }
           onNodeUpdated?.();
         }}

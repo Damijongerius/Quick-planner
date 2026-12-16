@@ -4,6 +4,8 @@ import React from 'react';
 import { Trash2, Type, Hash, Calendar, CheckCircle2, X, LayoutGrid } from 'lucide-react';
 import { IconRenderer } from './IconPicker';
 import { Button } from './ui/Button';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { useToast } from './ui/Toast';
 import { updateNodeType, deleteNodeType, updateNodeTypeBoardConfig, addFieldDefinition } from '@/lib/actions';
 
 import { NodeType, BoardConfig } from '@/lib/types';
@@ -41,6 +43,9 @@ export function EcosystemSidePanel({
   const [fieldOptions, setFieldOptions] = React.useState("");
   const [selectOptions, setSelectOptions] = React.useState<{ value: string; color: string }[]>([]);
   const [isAddingField, setIsAddingField] = React.useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const { toast } = useToast();
 
   const [prevNodeTypeId, setPrevNodeTypeId] = React.useState(activeNodeType.id);
 
@@ -48,6 +53,7 @@ export function EcosystemSidePanel({
     setPrevNodeTypeId(activeNodeType.id);
     setName(activeNodeType.name);
     setIsSprintEligible(activeNodeType.isSprintEligible);
+    setConfirmDeleteOpen(false);
   }
   
    const handleUpdateIcon = async (icon: string) => {
@@ -92,7 +98,7 @@ export function EcosystemSidePanel({
      if (isReadOnly || !fieldName) return;
 
      if (fieldType === 'SELECT' && selectOptions.length === 0 && !fieldOptions.trim()) {
-       alert("Please add at least one select option.");
+       toast({ kind: "error", message: "Please add at least one select option." });
        return;
      }
 
@@ -104,7 +110,7 @@ export function EcosystemSidePanel({
 
      const result = await addFieldDefinition(projectId, activeNodeType.id, fieldName, fieldType, optionsArray);
      if (result?.error) {
-       alert(result.error);
+       toast({ kind: "error", message: result.error });
        return;
      }
      setFieldName("");
@@ -114,16 +120,17 @@ export function EcosystemSidePanel({
      setIsAddingField(false);
    };
 
-   const handleDelete = async () => {
+   const handleConfirmDelete = async () => {
      if (isReadOnly) return;
-     if(confirm(`Delete the “${activeNodeType.name}” item type? This can't be undone.`)) {
-         const result = await deleteNodeType(projectId, activeNodeType.id);
-         if (result?.error) {
-           alert(result.error);
-           return;
-         }
-         onClose();
+     setDeleting(true);
+     const result = await deleteNodeType(projectId, activeNodeType.id);
+     setDeleting(false);
+     setConfirmDeleteOpen(false);
+     if (result?.error) {
+       toast({ kind: "error", message: result.error });
+       return;
      }
+     onClose();
    };
 
   const boardConfig = activeNodeType.boardConfig || {};
@@ -158,7 +165,7 @@ export function EcosystemSidePanel({
             />
             <p className="text-xs text-muted">Item type settings</p>
           </div>
-          <button onClick={onClose} className="icon-button" aria-label="Close"><X size={18} /></button>
+          <button type="button" onClick={onClose} className="icon-button" aria-label="Close"><X size={18} /></button>
         </header>
 
         <div className="grid flex-1 gap-6 overflow-y-auto p-5 md:grid-cols-2">
@@ -201,12 +208,22 @@ export function EcosystemSidePanel({
 
         {!isReadOnly && (
           <footer className="border-t border-border bg-sidebar px-5 py-3">
-            <Button onClick={handleDelete} variant="ghost" size="sm" className="hover:!text-danger" icon={<Trash2 size={14} />}>
+            <Button type="button" onClick={() => setConfirmDeleteOpen(true)} variant="ghost" size="sm" className="hover:!text-danger" icon={<Trash2 size={14} />}>
               Delete item type
             </Button>
           </footer>
         )}
       </div>
+      <ConfirmDialog
+        isOpen={confirmDeleteOpen}
+        title={`Delete “${activeNodeType.name}”?`}
+        message={`Delete the “${activeNodeType.name}” item type? This can't be undone.`}
+        confirmLabel="Delete"
+        variant="danger"
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setConfirmDeleteOpen(false)}
+      />
     </div>
   );
 }

@@ -4,21 +4,57 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Modal } from "./ui/Modal";
 import { CommandPalette } from "./CommandPalette";
+import { OPEN_QUICK_CREATE_EVENT, QuickCreateModal } from "./QuickCreateModal";
+import { useProject } from "./ProjectContext";
 import { SEQUENCE_TIMEOUT_MS, SHORTCUT_HELP, goPathFor, isTypingElement } from "@/lib/shortcuts";
 
 export const OPEN_HELP_EVENT = "qp:help";
 export const SPRINT_NAV_EVENT = "qp:sprint-nav";
 
-function clickFirstVisible(selector: string): boolean {
-  const button = [...document.querySelectorAll<HTMLElement>(selector)].find((b) => b.offsetParent !== null);
-  if (!button) return false;
-  button.click();
-  return true;
+const FILTERED_SHORTCUT_HELP = SHORTCUT_HELP.filter(
+  (h) => !(h.keys.length === 1 && h.keys[0].toLowerCase() === "c")
+);
+
+function ShortcutsHelpModal({ isOpen, onClose }: Readonly<{ isOpen: boolean; onClose: () => void }>) {
+  return (
+    <Modal isOpen={isOpen} onClose={onClose} title="Keyboard shortcuts" subtitle="Press ? any time to see this list." maxWidth="460px">
+      <dl className="grid gap-y-1.5 pt-1">
+        <div className="flex items-center justify-between gap-4 text-sm">
+          <dt className="text-muted">Search &amp; commands</dt>
+          <dd className="flex shrink-0 items-center gap-1">
+            <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">Ctrl/Cmd</kbd>
+            <span className="text-xs text-faint">+</span>
+            <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">K</kbd>
+          </dd>
+        </div>
+        <div className="flex items-center justify-between gap-4 text-sm">
+          <dt className="text-muted">Quick-create item</dt>
+          <dd className="flex shrink-0 items-center gap-1">
+            <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">C</kbd>
+          </dd>
+        </div>
+        {FILTERED_SHORTCUT_HELP.map((h) => (
+          <div key={h.label} className="flex items-center justify-between gap-4 text-sm">
+            <dt className="text-muted">{h.label}</dt>
+            <dd className="flex shrink-0 items-center gap-1">
+              {h.keys.map((k, i) => (
+                <span key={`${h.label}-${k}-${i}`} className="flex items-center gap-1">
+                  {i > 0 && <span className="text-xs text-faint">then</span>}
+                  <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">{k}</kbd>
+                </span>
+              ))}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Modal>
+  );
 }
 
-/** Global keyboard shortcuts for a project: Ctrl/Cmd+K palette, g-then-letter navigation, "/" to search, "c" to create, "?" for help. */
+/** Global keyboard shortcuts for a project: Ctrl/Cmd+K palette, g-then-letter navigation, "/" to search, "c" to quick-create, "?" for help. */
 export function KeyboardShortcuts({ projectId }: Readonly<{ projectId: string }>) {
   const router = useRouter();
+  const { isReadOnly } = useProject();
   const [helpOpen, setHelpOpen] = useState(false);
   const pendingG = useRef(0);
 
@@ -35,11 +71,17 @@ export function KeyboardShortcuts({ projectId }: Readonly<{ projectId: string }>
     if (key === "g") { pendingG.current = Date.now(); return; }
     if (key === "?") { e.preventDefault(); setHelpOpen(true); return; }
     if (key === "/" && focusFirst("[data-shortcut-search]")) { e.preventDefault(); return; }
-    if (key === "c" && clickFirstVisible("[data-shortcut-create]")) { e.preventDefault(); return; }
+    if (key.toLowerCase() === "c") {
+      if (!isReadOnly) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent(OPEN_QUICK_CREATE_EVENT));
+      }
+      return;
+    }
     if (key === "[" || key === "]") {
       window.dispatchEvent(new CustomEvent(SPRINT_NAV_EVENT, { detail: key === "]" ? 1 : -1 }));
     }
-  }, [focusFirst]);
+  }, [focusFirst, isReadOnly]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -66,31 +108,8 @@ export function KeyboardShortcuts({ projectId }: Readonly<{ projectId: string }>
   return (
     <>
       <CommandPalette projectId={projectId} />
-      <Modal isOpen={helpOpen} onClose={() => setHelpOpen(false)} title="Keyboard shortcuts" subtitle="Press ? any time to see this list." maxWidth="460px">
-        <dl className="grid gap-y-1.5 pt-1">
-          <div className="flex items-center justify-between gap-4 text-sm">
-            <dt className="text-muted">Search &amp; commands</dt>
-            <dd className="flex shrink-0 items-center gap-1">
-              <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">Ctrl/Cmd</kbd>
-              <span className="text-xs text-faint">+</span>
-              <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">K</kbd>
-            </dd>
-          </div>
-          {SHORTCUT_HELP.map((h) => (
-            <div key={h.label} className="flex items-center justify-between gap-4 text-sm">
-              <dt className="text-muted">{h.label}</dt>
-              <dd className="flex shrink-0 items-center gap-1">
-                {h.keys.map((k, i) => (
-                  <span key={`${h.label}-${k}-${i}`} className="flex items-center gap-1">
-                    {i > 0 && <span className="text-xs text-faint">then</span>}
-                    <kbd className="min-w-[1.5rem] rounded-md border border-border-strong bg-hover px-1.5 py-0.5 text-center font-mono text-xs">{k}</kbd>
-                  </span>
-                ))}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      </Modal>
+      <QuickCreateModal projectId={projectId} />
+      <ShortcutsHelpModal isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
     </>
   );
 }

@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { CalendarDays, Layers, Lock, MessageSquare, Paperclip } from "lucide-react";
+import { CalendarDays, CheckSquare, Layers, ListTree, Lock, MessageSquare, Paperclip } from "lucide-react";
 import { Avatar } from "../ui/Avatar";
 import { PeerBadges } from "../realtime/PeerBadges";
 import { IconRenderer } from "../IconPicker";
 import { useProject } from "../ProjectContext";
+import { countMarkdownChecklists } from "@/lib/markdown";
 import { getOptionColor } from "@/lib/utils/colorUtils";
 import { formatShortDate } from "@/lib/statusMeta";
 
@@ -128,15 +129,60 @@ function KanbanMetaBadges({
   );
 }
 
+function KanbanProgressBadges({
+  checklist,
+  totalKids,
+  doneKids,
+}: Readonly<{
+  checklist: { done: number; total: number };
+  totalKids: number;
+  doneKids: number;
+}>) {
+  const checklistDone = checklist.total > 0 && checklist.done === checklist.total;
+  const kidsDone = totalKids > 0 && doneKids === totalKids;
+
+  return (
+    <>
+      {checklist.total > 0 && (
+        <span
+          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${checklistDone ? "bg-success-soft text-success" : "bg-hover text-muted"}`}
+          title={`Checklist: ${checklist.done} of ${checklist.total} done`}
+        >
+          <CheckSquare size={11} /> {checklist.done}/{checklist.total}
+        </span>
+      )}
+      {totalKids > 0 && (
+        <span
+          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs ${kidsDone ? "bg-success-soft text-success" : "bg-hover text-muted"}`}
+          title={`Subtasks: ${doneKids} of ${totalKids} done`}
+        >
+          <ListTree size={11} /> {doneKids}/{totalKids}
+        </span>
+      )}
+    </>
+  );
+}
+
 function KanbanCardFooter({ task, isDone }: Readonly<{ task: Node; isDone: boolean }>) {
   const [now] = useState(() => Date.now());
   const openBlockers = (task.blockedBy ?? []).filter((d) => d.blockingNode?.status !== "DONE");
   const isOverdue = !isDone && !!task.endDate && new Date(task.endDate).getTime() < now - 86_400_000;
   const pill = firstSelectPill(task);
+  const checklist = countMarkdownChecklists(task.description);
+  const childLinks = task.childLinks ?? [];
+  const totalKids = childLinks.length;
+  const doneKids = childLinks.filter((link) => link.childNode?.status === "DONE").length;
   const attachmentCount = task._count?.attachments ?? 0;
   const commentCount = task._count?.comments ?? 0;
   const hasFooter = Boolean(
-    task.endDate || pill || openBlockers.length > 0 || task.assignee || commentCount > 0 || attachmentCount > 0
+    task.endDate ||
+      pill ||
+      openBlockers.length > 0 ||
+      checklist.total > 0 ||
+      totalKids > 0 ||
+      task.assignee ||
+      commentCount > 0 ||
+      attachmentCount > 0
   );
 
   if (!hasFooter) return null;
@@ -167,6 +213,7 @@ function KanbanCardFooter({ task, isDone }: Readonly<{ task: Node; isDone: boole
           <Lock size={11} /> Blocked
         </span>
       )}
+      <KanbanProgressBadges checklist={checklist} totalKids={totalKids} doneKids={doneKids} />
       <KanbanMetaBadges attachmentCount={attachmentCount} commentCount={commentCount} assignee={task.assignee} />
     </div>
   );
